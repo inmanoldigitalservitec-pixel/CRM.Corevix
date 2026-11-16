@@ -33,6 +33,7 @@ export type SalesDocumentBuilderForm = {
   validUntil: string;
   clientId: string | null;
   leadId?: string | null;
+  dealId?: string | null;
   productId: string | null;
   currency: string;
   status: string;
@@ -70,6 +71,7 @@ export function SalesDocumentBuilder({
   currentAssigneeName,
   clientOptions,
   prospectOptions,
+  dealOptions = [],
   productOptions,
   taxes,
   taxById,
@@ -78,6 +80,7 @@ export function SalesDocumentBuilder({
   onCurrencyChange,
   onClientChange,
   onRelatedChange,
+  onDealChange,
   onProductChange,
   onAddProductLine,
   onAddBlankLine,
@@ -85,6 +88,8 @@ export function SalesDocumentBuilder({
   onRemoveLine,
   normalizeMoneyInput,
   formatStatusLabel,
+  hideStatus = false,
+  relatedLocked = false,
 }: {
   mode: SalesDocumentMode;
   form: SalesDocumentBuilderForm;
@@ -95,6 +100,7 @@ export function SalesDocumentBuilder({
   currentAssigneeName: string;
   clientOptions: SelectOption[];
   prospectOptions?: SelectOption[];
+  dealOptions?: SelectOption[];
   productOptions: SelectOption[];
   taxes: CompanyTax[];
   taxById: Map<string, CompanyTax>;
@@ -103,13 +109,16 @@ export function SalesDocumentBuilder({
   onCurrencyChange: (currency: string) => void;
   onClientChange: (clientId: string | null) => void;
   onRelatedChange?: (value: { id: string; type: "client" | "lead" } | null) => void;
+  onDealChange?: (dealId: string | null) => void;
   onProductChange: (productId: string | null) => void;
   onAddProductLine: (productId: string) => void;
   onAddBlankLine: () => void;
   onLinePatch: (id: string, patch: Partial<SalesDocumentLineItem>) => void;
   onRemoveLine: (id: string) => void;
-  normalizeMoneyInput: (value: string, currency: string) => string;
+  normalizeMoneyInput: (value: string, currency?: string | null) => string;
   formatStatusLabel?: (status: string) => string;
+  hideStatus?: boolean;
+  relatedLocked?: boolean;
 }) {
   const isEstimate = mode === "estimate";
   const moneyStep = getCurrencyStep(form.currency);
@@ -146,6 +155,7 @@ export function SalesDocumentBuilder({
               <span className="text-rose-500">*</span> {relatedLabel}
             </Label>
             <ClientProspectSearchSelect
+              disabled={relatedLocked}
               clients={clientOptions.map((option) => ({
                 id: option.value,
                 label: option.label,
@@ -172,6 +182,31 @@ export function SalesDocumentBuilder({
               }}
             />
           </div>
+
+          {isEstimate ? (
+            <div className="space-y-1.5">
+              <Label className={crmFormStyles.label}>Oportunidad</Label>
+              <Select
+                value={form.dealId || "none"}
+                onValueChange={(value) => onDealChange?.(value === "none" ? null : value)}
+              >
+                <SelectTrigger className={crmFormStyles.select}>
+                  <SelectValue placeholder="Vincular a una oportunidad" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">Sin oportunidad</SelectItem>
+                  {dealOptions.map((option) => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <p className="text-xs text-slate-500">
+                La última cotización aceptada de esta oportunidad queda como principal.
+              </p>
+            </div>
+          ) : null}
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="space-y-1.5">
@@ -258,7 +293,7 @@ export function SalesDocumentBuilder({
 
         <div className="space-y-5 p-4 sm:p-6">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div className="space-y-1.5">
+            {!hideStatus ? <div className="space-y-1.5">
               <Label className={crmFormStyles.label}>Estado</Label>
               <Select value={form.status} onValueChange={(value) => patchForm({ status: value })}>
                 <SelectTrigger className={crmFormStyles.select}>
@@ -272,7 +307,7 @@ export function SalesDocumentBuilder({
                   ))}
                 </SelectContent>
               </Select>
-            </div>
+            </div> : null}
 
             <div className="space-y-1.5">
               <Label className={crmFormStyles.label}>Responsable</Label>

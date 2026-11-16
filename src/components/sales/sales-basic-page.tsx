@@ -198,6 +198,7 @@ type SalesBasicPageProps = {
   beforeDelete?: (row: GenericRow) => Promise<void> | void;
   enrichRows?: (rows: GenericRow[]) => Promise<GenericRow[]>;
   displayAmountKey?: string;
+  rowAmountNotes?: (row: GenericRow) => string[];
   displayStatusKey?: string;
   summaryLabel?: string;
   canDeleteRow?: (row: GenericRow) => boolean;
@@ -423,6 +424,7 @@ export function SalesBasicPage({
   beforeDelete,
   enrichRows,
   displayAmountKey,
+  rowAmountNotes,
   displayStatusKey,
   summaryLabel,
   canDeleteRow,
@@ -963,6 +965,7 @@ export function SalesBasicPage({
                 productById={productById}
                 canDelete={canDelete && (!canDeleteRow || canDeleteRow(row))}
                 displayAmountKey={effectiveAmountKey}
+                amountNotes={rowAmountNotes?.(row)}
                 displayStatusKey={effectiveStatusKey}
                 onOpen={() => openRecordDetail(row)}
                 onStatusChange={(nextStatus) => updateStatus(row, nextStatus)}
@@ -1042,6 +1045,11 @@ export function SalesBasicPage({
                               Base: {money.baseLabel}
                             </div>
                           ) : null}
+                          {rowAmountNotes?.(row).map((note, index) => (
+                            <div key={index} className="mt-1 text-xs font-medium text-slate-500">
+                              {note}
+                            </div>
+                          ))}
                         </TableCell>
                         <TableCell>
                           <div
@@ -1283,6 +1291,7 @@ function SalesMobileCard({
   productById,
   canDelete,
   displayAmountKey,
+  amountNotes,
   displayStatusKey,
   onOpen,
   onStatusChange,
@@ -1299,6 +1308,7 @@ function SalesMobileCard({
   productById: Map<string, ProductRow>;
   canDelete: boolean;
   displayAmountKey: string;
+  amountNotes?: string[];
   displayStatusKey: string;
   onOpen: () => void;
   onStatusChange: (nextStatus: string) => Promise<void> | void;
@@ -1375,6 +1385,11 @@ function SalesMobileCard({
               Base: {money.baseLabel}
             </div>
           ) : null}
+          {amountNotes?.map((note, index) => (
+            <div key={index} className="mt-0.5 text-[11px] font-semibold text-slate-500">
+              {note}
+            </div>
+          ))}
         </div>
         <div className="min-w-0">
           <div className="text-[10px] font-bold uppercase tracking-[0.05em] text-slate-400">

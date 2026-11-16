@@ -1,5 +1,6 @@
 import { StatusBadge } from "@/components/ui/status-badge";
 import { InvoiceItemsView, type InvoiceDetailItem } from "@/components/invoices/invoice-items-view";
+import { getInvoiceState } from "@/lib/invoices/invoice-state";
 
 type SummaryField = {
   label: string;
@@ -28,6 +29,7 @@ function DetailField({ label, value, mono }: SummaryField) {
 export function InvoiceDetailsSummary({
   invoice,
   financialStatus,
+  hasPartialPayment = false,
   fields,
   items,
   itemsLoading,
@@ -43,6 +45,7 @@ export function InvoiceDetailsSummary({
 }: {
   invoice: { status: string };
   financialStatus: string;
+  hasPartialPayment?: boolean;
   fields: SummaryField[];
   items: InvoiceDetailItem[];
   itemsLoading: boolean;
@@ -62,11 +65,28 @@ export function InvoiceDetailsSummary({
       <section className="min-w-0 border-b border-slate-100 bg-white pb-5">
         <div className="grid min-w-0 gap-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start">
           <div>
-            <div className="text-[11px] font-normal uppercase tracking-wide text-slate-500">
-              Estado
-            </div>
-            <div className="mt-2">
-              <StatusBadge status={financialStatus} />
+            <div className="flex flex-wrap gap-5">
+              <div>
+                <div className="text-[11px] font-normal uppercase tracking-wide text-slate-500">
+                  Documento
+                </div>
+                <div className="mt-2">
+                  <StatusBadge status={getInvoiceState(invoice, null, "").documentStatus} />
+                </div>
+              </div>
+              {getInvoiceState(invoice, null, "").documentStatus === "Sent" ? (
+                <div>
+                  <div className="text-[11px] font-normal uppercase tracking-wide text-slate-500">
+                    Cobro
+                  </div>
+                  <div className="mt-2">
+                    <StatusBadge status={financialStatus} />
+                  </div>
+                  {hasPartialPayment && financialStatus === "Overdue" ? (
+                    <div className="mt-1 text-xs text-slate-500">Pago parcial</div>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
           </div>
           <div className="min-w-0 sm:text-right">

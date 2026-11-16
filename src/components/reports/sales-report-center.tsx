@@ -44,6 +44,7 @@ import {
 } from "@/lib/currency";
 import { toast } from "sonner";
 import { filterIssuedInvoiceReportRows } from "@/lib/reports/invoice-report";
+import { getInvoiceState } from "@/lib/invoices/invoice-state";
 
 const REPORTS = [
   {
@@ -251,7 +252,8 @@ function columnsFor(reportId: ReportId) {
       { key: "paid_amount", label: "Pagado" },
       { key: "credit_amount", label: "Crédito" },
       { key: "balance_due", label: "Balance" },
-      { key: "finance_status", label: "Estado" },
+      { key: "document_status", label: "Documento" },
+      { key: "finance_status", label: "Cobro" },
     ];
   if (reportId === "payments")
     return [
@@ -377,6 +379,18 @@ export function SalesReportCenter() {
     );
 
     const hydrated = (dataRes.data || []).map((row: any) => {
+      const invoiceState =
+        config.id === "invoices"
+          ? getInvoiceState(
+              row,
+              {
+                outstandingBalance: Number(row.balance_due || 0),
+                completedAmount: Number(row.paid_amount || 0),
+                validCredits: Number(row.credit_amount || 0),
+              },
+              new Date().toISOString().slice(0, 10),
+            )
+          : null;
       const invoice = row.invoice_id
         ? invoices.get(row.invoice_id)
         : row.invoice_id === undefined && row.number
@@ -389,6 +403,10 @@ export function SalesReportCenter() {
           : null;
       return {
         ...row,
+        document_status: invoiceState?.documentStatus || row.status,
+        finance_status: invoiceState
+          ? invoiceState.collectionStatus || invoiceState.documentStatus
+          : row.finance_status,
         client_name: client?.company_name || "—",
         invoice_number: invoice?.number || row.number || "—",
         date:
@@ -854,7 +872,8 @@ function renderCell(key: string, value: any, row: Row, baseCurrency: CurrencyCod
     key === "next_billing_date"
   )
     return dateLabel(value);
-  if (key === "status" || key === "finance_status") return <StatusBadge status={value || "—"} />;
+  if (key === "status" || key === "finance_status" || key === "document_status")
+    return <StatusBadge status={value || "—"} />;
   return value || "—";
 }
 

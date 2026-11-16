@@ -24,6 +24,8 @@ export function useCompanyTaxes(type = "sales") {
   const companyId = profile?.company_id || null;
   const [taxes, setTaxes] = useState<CompanyTax[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  const currentKey = companyId ? `${companyId}:${type}` : null;
 
   useEffect(() => {
     let cancelled = false;
@@ -48,9 +50,11 @@ export function useCompanyTaxes(type = "sales") {
       setLoading(false);
       if (error) {
         setTaxes([]);
+        setLoadedKey(`${companyId}:${type}`);
         return;
       }
       setTaxes((Array.isArray(data) ? data : []) as CompanyTax[]);
+      setLoadedKey(`${companyId}:${type}`);
     };
 
     void loadTaxes();
@@ -62,5 +66,5 @@ export function useCompanyTaxes(type = "sales") {
   const taxById = useMemo(() => new Map(taxes.map((tax) => [tax.id, tax])), [taxes]);
   const defaultTax = useMemo(() => taxes.find((tax) => tax.is_default) || null, [taxes]);
 
-  return { taxes, taxById, defaultTax, loading };
+  return { taxes, taxById, defaultTax, loading, loaded: !currentKey || loadedKey === currentKey };
 }

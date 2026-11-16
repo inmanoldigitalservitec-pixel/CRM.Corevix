@@ -403,7 +403,7 @@ export function PaymentReceiptPreview({
 
             <div>
               <div className="text-[11px] font-normal uppercase tracking-wide text-slate-500">
-                Estado factura
+                Cobro de factura
               </div>
               <div className="mt-1 text-sm font-normal text-slate-950">
                 {translateInvoiceStatus(data.invoiceStatus)}

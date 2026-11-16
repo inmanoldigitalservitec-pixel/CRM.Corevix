@@ -27,7 +27,7 @@ interface DetailField {
   type?: "text" | "badge" | "tags" | "currency";
 }
 
-type DetailSheetSize = "md" | "lg";
+type DetailSheetSize = "md" | "lg" | "xl";
 
 interface DetailSheetProps {
   open: boolean;
@@ -101,7 +101,9 @@ export function DetailSheet({
   if (presentation === "modal") {
     return (
       <Dialog open={open} onOpenChange={handleOpenChange}>
-        <DialogContent className="flex h-[94dvh] w-[calc(100vw-24px)] max-w-[1050px] flex-col gap-0 overflow-hidden rounded-none border border-slate-200 bg-white p-0 shadow-2xl sm:rounded-xl [&>button.absolute.right-4.top-4]:hidden">
+        <DialogContent
+          className={`flex h-[94dvh] w-[calc(100vw-24px)] ${size === "xl" ? "max-w-[1480px]" : "max-w-[1050px]"} flex-col gap-0 overflow-hidden rounded-none border border-slate-200 bg-white p-0 shadow-2xl sm:rounded-xl [&>button.absolute.right-4.top-4]:hidden`}
+        >
           <DialogTitle className="sr-only">{title || "Detalle"}</DialogTitle>
           <DialogDescription className="sr-only">
             {subtitle || "Panel de detalles"}
@@ -173,7 +175,9 @@ export function DetailSheet({
           ) : null}
 
           <ScrollArea className="min-h-0 flex-1 bg-white">
-            <div className="mx-auto w-full max-w-5xl space-y-4 bg-white px-4 py-5 sm:px-6">
+            <div
+              className={`mx-auto w-full ${size === "xl" ? "max-w-none" : "max-w-5xl"} space-y-4 bg-white px-4 py-5 sm:px-6`}
+            >
               {fields.length > 0 ? (
                 <div
                   data-demo={fieldGroupDataDemo}

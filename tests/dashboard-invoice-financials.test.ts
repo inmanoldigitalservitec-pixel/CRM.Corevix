@@ -57,3 +57,26 @@ test("dashboard metrics exclude drafts and use balances after payments and refun
     [["sent-invoice", 870, 870]],
   );
 });
+
+test("dashboard keeps an overdue partial balance visible to alerts", () => {
+  const metrics = buildDashboardInvoiceFinancials(
+    [{ id: "late-partial", status: "Sent", due_date: "2026-11-01" }],
+    [
+      {
+        invoice_id: "late-partial",
+        status: "Sent",
+        finance_status: "Partial",
+        due_date: "2026-11-01",
+        balance_due: 4000,
+        balance_due_base: 4000,
+        paid_amount: 10000,
+        paid_amount_base: 10000,
+      },
+    ],
+    "2026-11-12",
+  );
+
+  assert.equal(metrics.pendingInvoices[0].status, "Overdue");
+  assert.equal(metrics.pendingInvoices[0].total, 4000);
+  assert.equal(metrics.partiallyPaidCount, 1);
+});

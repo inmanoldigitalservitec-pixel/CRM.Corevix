@@ -27,6 +27,7 @@ import {
 } from "@/lib/currency";
 import { useCompanyCurrencySettings } from "@/hooks/use-company-currency";
 import { normalizeTaxRate, type CompanyTax } from "@/hooks/use-company-taxes";
+import { supabase } from "@/integrations/supabase/client";
 
 export type InvoiceEditorItem = {
   id?: string;
@@ -74,15 +75,19 @@ export type InvoiceEditorProduct = {
 	  default_tax_rate?: number | string | null;
 	};
 
-export type InvoiceEditorProposal = {
+export type InvoiceEditorEstimate = {
   id: string;
-  number: string;
-  title: string | null;
-  client_id?: string | null;
-  product_id?: string | null;
-  amount?: number | null;
-  currency?: string | null;
-  description?: string | null;
+  company_id: string;
+  number: number | null;
+  title: string;
+  client_id: string | null;
+  deal_id?: string | null;
+  is_primary?: boolean;
+  status: string;
+  currency: string | null;
+  subtotal?: number | null;
+  discount_type?: string | null;
+  discount_value?: number | null;
   notes?: string | null;
 };
 
@@ -102,6 +107,7 @@ export type InvoiceEditorDraft = {
   status: string;
   client_id: string | null;
   proposal_id: string | null;
+  estimate_id?: string | null;
   product_id: string | null;
   currency: string;
   date_issued: string;
@@ -142,7 +148,7 @@ export type InvoiceEditorProps = {
   initialDraft: InvoiceEditorDraft;
   clients: InvoiceEditorClient[];
   products: InvoiceEditorProduct[];
-  proposals: InvoiceEditorProposal[];
+  estimates: InvoiceEditorEstimate[];
   taxes?: CompanyTax[];
   livePreview?: boolean;
   issuerDefaults?: InvoiceEditorIssuerDefaults | null;
@@ -154,7 +160,7 @@ export type InvoiceEditorProps = {
 };
 
 const NONE_CLIENT = "__none_client__";
-const NONE_PROPOSAL = "__none_proposal__";
+const NONE_ESTIMATE = "__none_estimate__";
 const NONE_PRODUCT = "__none_product__";
 
 function cleanText(value: unknown) {
@@ -247,7 +253,7 @@ export function InvoiceEditor({
   initialDraft,
   clients,
   products,
-  proposals,
+  estimates,
   taxes = [],
   livePreview = false,
   issuerDefaults,
@@ -264,6 +270,8 @@ export function InvoiceEditor({
     getInvoiceDiscountPercentage(initialDraft),
   );
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [estimateLoading, setEstimateLoading] = useState(false);
+  const estimateRequestRef = useRef(0);
   const previewViewportRef = useRef<HTMLDivElement>(null);
   const previewContentRef = useRef<HTMLDivElement>(null);
   const [previewScale, setPreviewScale] = useState(1);
@@ -492,84 +500,97 @@ export function InvoiceEditor({
     });
   };
 
-  const applyProposal = (proposalId: string) => {
-    const proposal =
-      proposalId === NONE_PROPOSAL ? null : proposals.find((item) => item.id === proposalId);
-    setDraft((current) => {
-      if (!proposal) return { ...current, proposal_id: null };
-      const product = proposal.product_id
-        ? products.find((item) => item.id === proposal.product_id)
-        : null;
-      const description =
-        cleanText(proposal.description) ||
-        cleanText(product?.description) ||
-        cleanText(proposal.title) ||
-        cleanText(product?.name) ||
-        "Servicio";
-      const proposalCurrency =
-        cleanText(proposal.currency) || cleanText(product?.currency) || current.currency;
-      const documentCurrency = normalizeInvoiceCurrency(current.currency);
-      const originalCurrency = normalizeInvoiceCurrency(proposalCurrency);
-      const originalPrice = Math.max(
-        0,
-        normalizeInvoiceAmount(proposal.amount || product?.base_price, originalCurrency),
-      );
-	      const price = convertCurrencyAmount(
-	        originalPrice,
-	        originalCurrency,
-	        documentCurrency,
-	        currencySettings.usdToDopRate,
-	      );
-	      const productTax = getProductTax(product);
-      const productTaxRate = productTax ? normalizeTaxRate(productTax.rate) : 0;
-      const nextItem: InvoiceEditorItem = {
-        product_id: product?.id || null,
-        item_name: cleanText(product?.name) || cleanText(proposal.title) || description,
-        description,
-        quantity: 1,
-        unit_type: "qty",
-        unit_price: price,
-        total: price,
-        is_optional: false,
-        tax_id: productTax?.id || null,
-        tax_name: productTax?.name || null,
-	        tax_rate: productTaxRate,
-	        tax_amount: normalizeInvoiceAmount(price * (productTaxRate / 100), documentCurrency),
-	        document_currency: documentCurrency,
-        original_currency: originalCurrency,
-        original_unit_price: originalPrice,
-        converted_unit_price: price,
-        exchange_rate: originalCurrency === documentCurrency ? 1 : currencySettings.usdToDopRate,
-        exchange_rate_source: currencySettings.rateSource,
-        exchange_rate_updated_at: currencySettings.rateUpdatedAt,
-      };
-      const nextItems = [...current.items];
-      const emptyIndex = nextItems.findIndex((item) => !hasLineContent(item));
-      if (!nextItems.length) {
-        nextItems.push(nextItem);
-      } else if (emptyIndex >= 0 && price > 0) {
-        nextItems[emptyIndex] = {
-          ...nextItems[emptyIndex],
-          ...nextItem,
-        };
-      }
+  const availableEstimates = estimates.filter((estimate) =>
+    estimate.id === draft.estimate_id ||
+    (estimate.status === "Accepted" && estimate.client_id &&
+      (!estimate.deal_id || estimate.is_primary) &&
+      (!draft.client_id || estimate.client_id === draft.client_id)),
+  );
+
+  const applyEstimate = async (estimateId: string) => {
+    const requestId = ++estimateRequestRef.current;
+    if (estimateId === NONE_ESTIMATE) {
+      setDraft((current) => ({ ...current, estimate_id: null }));
+      setValidationError(null);
+      return;
+    }
+    const estimate = availableEstimates.find((item) => item.id === estimateId);
+    if (!estimate) return;
+    setEstimateLoading(true);
+    setValidationError(null);
+    const { data, error } = await (supabase as any)
+      .from("estimate_items")
+      .select("product_id,item_name,description,quantity,unit_type,rate,is_optional,document_currency,original_currency,original_rate,converted_rate,exchange_rate,exchange_rate_source,exchange_rate_updated_at,tax_id,tax_name,tax_rate,tax_amount")
+      .eq("company_id", estimate.company_id)
+      .eq("estimate_id", estimate.id)
+      .order("sort_order", { ascending: true });
+    if (requestId !== estimateRequestRef.current) return;
+    setEstimateLoading(false);
+    if (error || !data?.length) {
+      setValidationError(error?.message || "La cotización no tiene partidas para facturar.");
+      return;
+    }
+    const currency = normalizeInvoiceCurrency(estimate.currency);
+    const items: InvoiceEditorItem[] = data.map((row: any) => {
+      const quantity = Number(row.quantity || 1);
+      const unitPrice = Number(row.rate || 0);
       return {
-        ...current,
-        proposal_id: proposal.id,
-        client_id: current.client_id || proposal.client_id || null,
-        product_id: current.product_id || proposal.product_id || null,
-        currency: documentCurrency,
-	        relatedProposalNumber: fillEmpty(current.relatedProposalNumber, proposal.number),
-	        relatedProposalTitle: fillEmpty(current.relatedProposalTitle, proposal.title),
-	        productName: fillEmpty(current.productName, product?.name || null),
-	        taxId: productTax?.id || null,
-	        taxName: productTax?.name || null,
-	        taxRate: productTaxRate,
-	        tax: normalizeInvoiceAmount(price * (productTaxRate / 100), documentCurrency),
-	        items: nextItems,
-	      };
+        product_id: row.product_id || null,
+        item_name: row.item_name || row.description || "",
+        description: row.description || row.item_name || "",
+        quantity,
+        unit_type: row.unit_type || "qty",
+        unit_price: unitPrice,
+        total: quantity * unitPrice,
+        is_optional: row.is_optional === true,
+        document_currency: row.document_currency || currency,
+        original_currency: row.original_currency || currency,
+        original_unit_price: row.original_rate == null ? unitPrice : Number(row.original_rate),
+        converted_unit_price: row.converted_rate == null ? unitPrice : Number(row.converted_rate),
+        exchange_rate: row.exchange_rate == null ? null : Number(row.exchange_rate),
+        exchange_rate_source: row.exchange_rate_source || null,
+        exchange_rate_updated_at: row.exchange_rate_updated_at || null,
+        tax_id: row.tax_id || null,
+        tax_name: row.tax_name || null,
+        tax_rate: Number(row.tax_rate || 0),
+        tax_amount: Number(row.tax_amount || 0),
+      };
     });
-    if (proposal?.client_id) selectClient(proposal.client_id);
+    const subtotal = items.reduce((sum, item) => sum + invoiceLineTotal(item), 0);
+    const discountValue = Number(estimate.discount_value || 0);
+    const discount = estimate.discount_type === "percent"
+      ? normalizeInvoiceAmount(subtotal * discountValue / 100, currency)
+      : estimate.discount_type === "fixed" ? normalizeInvoiceAmount(discountValue, currency) : 0;
+    const client = estimate.client_id
+      ? clients.find((item) => item.id === estimate.client_id)
+      : null;
+    setDiscountEnabled(discount > 0);
+    setDiscountPercentage(String(subtotal > 0 ? discount * 100 / subtotal : 0));
+    setDraft((current) => ({
+      ...current,
+      estimate_id: estimate.id,
+      proposal_id: null,
+      client_id: estimate.client_id || current.client_id,
+      ...(client ? {
+        clientName: cleanText(client.contact_person),
+        clientCompany: cleanText(client.company_name),
+        clientEmail: cleanText(client.email),
+        clientPhone: cleanText(client.phone),
+        clientAddress: mergeAddressParts(client.address, client.city, client.country),
+        clientTaxId: cleanText(client.tax_id),
+      } : {}),
+      product_id: items[0]?.product_id || null,
+      productName: items[0]?.item_name || null,
+      currency,
+      notes: current.notes || estimate.notes || null,
+      relatedProposalNumber: null,
+      relatedProposalTitle: null,
+      tax: normalizeInvoiceAmount(items.reduce((sum, item) =>
+        sum + invoiceLineTotal(item) * normalizeTaxRate(item.tax_rate) / 100, 0), currency),
+      discount,
+      legacySubtotal: 0,
+      items,
+    }));
   };
 
   const validateDraft = () => {
@@ -788,6 +809,7 @@ export function InvoiceEditor({
     String(normalizeInvoiceAmount(value, currency || draft.currency));
 
   const saveDraft = async () => {
+    if (estimateLoading) return;
     const message = validateDraft();
     if (message) {
       setValidationError(message);
@@ -798,6 +820,7 @@ export function InvoiceEditor({
   };
 
   const markAsSent = async () => {
+    if (estimateLoading) return;
     const message = validateDraft();
     if (message) {
       setValidationError(message);
@@ -835,6 +858,7 @@ export function InvoiceEditor({
               <Field label="Cliente" description="La factura se emitirá a nombre de este cliente.">
                 <ClientProspectSearchSelect
                   className={crmFormStyles.input}
+                  disabled={Boolean(draft.estimate_id)}
                   clients={clients.map((client) => ({
                     id: client.id,
                     label: client.contact_person
@@ -876,18 +900,20 @@ export function InvoiceEditor({
                   }}
                 />
               </Field>
-              <Field label="Propuesta vinculada (opcional)" description="Vincúlala si esta factura corresponde a una propuesta; se completarán los datos disponibles.">
-                <Select value={draft.proposal_id || NONE_PROPOSAL} onValueChange={applyProposal}>
+              <Field label="Cotización vinculada (opcional)" description="Selecciona una cotización aceptada; se cargarán sus partidas e importes.">
+                <Select
+                  value={draft.estimate_id || NONE_ESTIMATE}
+                  onValueChange={(value) => void applyEstimate(value)}
+                  disabled={estimateLoading || (mode === "edit" && Boolean(initialDraft.estimate_id))}
+                >
                   <SelectTrigger className={crmFormStyles.select}>
                     <SelectValue placeholder="Opcional" />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value={NONE_PROPOSAL}>Sin propuesta</SelectItem>
-                    {proposals.map((proposal) => (
-                      <SelectItem key={proposal.id} value={proposal.id}>
-                        {proposal.title
-                          ? `${proposal.number} · ${proposal.title}`
-                          : proposal.number}
+                    <SelectItem value={NONE_ESTIMATE}>Sin cotización</SelectItem>
+                    {availableEstimates.map((estimate) => (
+                      <SelectItem key={estimate.id} value={estimate.id}>
+                        {estimate.number ? `EST-${estimate.number}` : "Cotización"} · {estimate.title}
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -1033,7 +1059,7 @@ export function InvoiceEditor({
               variant="outline"
               className="min-w-0 whitespace-normal px-2 text-xs leading-tight sm:px-4 sm:text-sm"
               onClick={saveDraft}
-              disabled={saving || isIssuedStatus(draft.status)}
+              disabled={saving || estimateLoading || isIssuedStatus(draft.status)}
             >
               {mode === "create" ? "Guardar como borrador" : "Guardar cambios"}
             </Button>
@@ -1041,7 +1067,7 @@ export function InvoiceEditor({
               type="button"
               className="min-w-0 whitespace-normal px-2 text-xs leading-tight sm:px-4 sm:text-sm"
               onClick={markAsSent}
-              disabled={saving || isIssuedStatus(draft.status)}
+              disabled={saving || estimateLoading || isIssuedStatus(draft.status)}
             >
               <Send className="mr-1 h-3.5 w-3.5 shrink-0 sm:mr-2 sm:h-4 sm:w-4" />
               Marcar como enviada

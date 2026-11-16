@@ -10,6 +10,8 @@ test("calendar reminders include issued invoices and exclude draft or cancelled 
       { id: "overdue", number: "INV-OVERDUE", status: "Overdue", due_date: "2026-10-15" },
       { id: "draft", number: "INV-DRAFT", status: "Draft", due_date: "2026-10-20" },
       { id: "cancelled", number: "INV-CANCELLED", status: "Cancelled", due_date: "2026-10-20" },
+      { id: "paid", number: "INV-PAID", status: "Paid", due_date: "2026-10-20", total: 100 },
+      { id: "zero", number: "INV-ZERO", status: "Sent", due_date: "2026-10-20", total: 0 },
     ],
   });
 

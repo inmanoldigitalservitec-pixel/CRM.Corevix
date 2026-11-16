@@ -89,7 +89,7 @@ function getClientValue(proposal: any, key: string) {
   return client?.[key] ?? "";
 }
 
-function buildRecipientAddress(proposal: any) {
+export function buildProposalRecipientAddress(proposal: any) {
   const data = proposalData(proposal);
   const parts: string[] = [];
   const appendUnique = (value: unknown) => {
@@ -105,7 +105,12 @@ function buildRecipientAddress(proposal: any) {
   appendUnique(
     proposal?.recipient_country || data?.recipientCountry || getClientValue(proposal, "country"),
   );
-  appendUnique(proposal?.recipient_zip_code || data?.recipientZipCode || getClientValue(proposal, "zip_code"));
+  appendUnique(
+    proposal?.recipient_zip_code ||
+      data?.recipientZipCode ||
+      getClientValue(proposal, "postal_code") ||
+      getClientValue(proposal, "zip_code"),
+  );
 
   return parts.join(", ");
 }
@@ -312,7 +317,7 @@ function buildMergeFields(
     client_name: clientName,
     client_email: proposal?.recipient_email || getClientValue(proposal, "email"),
     client_phone: proposal?.recipient_phone || getClientValue(proposal, "phone"),
-    client_address: buildRecipientAddress(proposal),
+    client_address: buildProposalRecipientAddress(proposal),
     company_name: companyName,
     company_tax_id: companyTaxId,
     company_email: companyEmail,

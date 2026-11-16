@@ -1,5 +1,5 @@
-import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useMemo, useState } from "react";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Copy, ExternalLink, FileText, Pencil, Plus, X } from "lucide-react";
 import {
   SalesDocumentBuilder,
@@ -8,7 +8,9 @@ import {
   type SalesDocumentTotals,
 } from "@/components/sales/sales-document-builder";
 import { PageHeader } from "@/components/crm/page-header";
-import { InlineStatusSelect } from "@/components/crm/inline-status-select";
+import { EstimateStatusActions } from "@/components/estimates/estimate-status-actions";
+import { EstimateWorkspaceDialog } from "@/components/estimates/estimate-workspace-dialog";
+import { EstimateCreatorDialog } from "@/components/estimates/estimate-creator-dialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -42,17 +44,22 @@ import {
   type CurrencyCode,
 } from "@/lib/currency";
 import { toast } from "sonner";
+import { ESTIMATE_STATUSES, estimateStatusActions } from "@/lib/estimates/status";
 import {
   calculateEstimateDiscountAmount,
   normalizeEstimateDiscountValue,
 } from "@/lib/estimate-pricing";
 
 export const Route = createFileRoute("/estimates")({
+  validateSearch: (search: Record<string, unknown>): { dealId?: string; editId?: string } => ({
+    dealId: typeof search.dealId === "string" ? search.dealId : undefined,
+    editId: typeof search.editId === "string" ? search.editId : undefined,
+  }),
   component: EstimatesPage,
   head: () => ({ meta: [{ title: "Cotizaciones — Corevix CRM" }] }),
 });
 
-const STATUSES = ["Draft", "Sent", "Accepted", "Declined", "Expired", "Converted"];
+const STATUSES = ESTIMATE_STATUSES;
 
 const DISPLAY_LABELS: Record<string, string> = {
   Draft: "Borrador",
@@ -71,7 +78,9 @@ type Client = {
   phone?: string | null;
   address?: string | null;
   city?: string | null;
+  state?: string | null;
   country?: string | null;
+  postal_code?: string | null;
 };
 
 type Lead = {
@@ -83,7 +92,9 @@ type Lead = {
   phone?: string | null;
   address?: string | null;
   city?: string | null;
+  state?: string | null;
   country?: string | null;
+  postal_code?: string | null;
 };
 
 type Product = {
@@ -97,6 +108,14 @@ type Product = {
   default_tax_rate?: number | string | null;
 };
 
+type Opportunity = {
+  id: string;
+  name: string;
+  stage?: string | null;
+  client_id?: string | null;
+  lead_id?: string | null;
+};
+
 type Estimate = {
   id: string;
   company_id: string;
@@ -104,6 +123,8 @@ type Estimate = {
   title: string;
   client_id?: string | null;
   lead_id?: string | null;
+  deal_id?: string | null;
+  is_primary?: boolean;
   subtotal: number | null;
   tax: number | null;
   total: number | null;
@@ -213,6 +234,7 @@ function createEmptyForm(currency: CurrencyCode): SalesDocumentBuilderForm {
     validUntil: dateAfter(7),
     clientId: null,
     leadId: null,
+    dealId: null,
     productId: null,
     currency,
     status: "Draft",
@@ -297,20 +319,27 @@ function useEstimateItems(estimateId: string | null) {
 }
 
 function EstimatesPage() {
+  const { dealId: requestedDealId, editId: requestedEditId } = Route.useSearch();
+  const navigate = useNavigate({ from: "/estimates" });
   const { profile } = useAuth();
   const { settings: currencySettings } = useCompanyCurrencySettings();
   const { taxes, taxById, defaultTax } = useCompanyTaxes();
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [builderOpen, setBuilderOpen] = useState(false);
+  const [creatorOpen, setCreatorOpen] = useState(false);
+  const [creatorDealId, setCreatorDealId] = useState<string | null>(null);
   const [editingEstimate, setEditingEstimate] = useState<Estimate | null>(null);
   const [previewEstimate, setPreviewEstimate] = useState<Estimate | null>(null);
+  const [invoiceByEstimateId, setInvoiceByEstimateId] = useState<Record<string, string>>({});
   const [form, setForm] = useState<SalesDocumentBuilderForm>(() =>
     createEmptyForm(currencySettings.baseCurrency),
   );
   const [lineItems, setLineItems] = useState<SalesDocumentLineItem[]>(() => [
     emptyLine(currencySettings.baseCurrency),
   ]);
+  const prefilledDealIdRef = useRef<string | null>(null);
+  const openedEditIdRef = useRef<string | null>(null);
 
   const estimatesCrud = useCrud<Estimate>({
     table: "estimates",
@@ -318,16 +347,25 @@ function EstimatesPage() {
     ascending: false,
     limit: 250,
   });
+  useEffect(() => {
+    if (!profile?.company_id) return;
+    let active = true;
+    void supabase.from("invoices").select("id,estimate_id").eq("company_id", profile.company_id).not("estimate_id", "is", null).then(({ data }) => {
+      if (!active) return;
+      setInvoiceByEstimateId(Object.fromEntries((data || []).filter((row) => row.estimate_id).map((row) => [row.estimate_id as string, row.id])));
+    });
+    return () => { active = false; };
+  }, [profile?.company_id, estimatesCrud.data]);
   const clientsCrud = useCrud<Client>({
     table: "clients",
-    select: "id,company_name,contact_person,email,phone,address,city,country",
+    select: "id,company_name,contact_person,email,phone,address,city,state,country,postal_code",
     orderBy: "company_name",
     ascending: true,
     limit: 500,
   });
   const leadsCrud = useCrud<Lead>({
     table: "leads",
-    select: "id,company_name,first_name,last_name,email,phone,address,city,country",
+    select: "id,company_name,first_name,last_name,email,phone,address,city,state,country,postal_code",
     orderBy: "created_at",
     ascending: false,
     limit: 500,
@@ -340,12 +378,22 @@ function EstimatesPage() {
     ascending: true,
     limit: 500,
   });
+  const opportunitiesCrud = useCrud<Opportunity>({
+    table: "deals",
+    select: "id,name,stage,client_id,lead_id",
+    orderBy: "updated_at",
+    ascending: false,
+    limit: 500,
+  });
   const estimateItemsCrud = useEstimateItems(editingEstimate?.id || null);
 
   const updateEstimateStatus = async (estimate: Estimate, nextStatus: string) => {
     if (!estimate.id || !nextStatus || estimate.status === nextStatus) return;
     try {
+      if (!estimateStatusActions(estimate.status).some((action) => action.status === nextStatus)) return;
       await estimatesCrud.update(estimate.id, { status: nextStatus });
+      await estimatesCrud.fetch();
+      setPreviewEstimate((current) => current?.id === estimate.id ? { ...current, status: nextStatus } : current);
       toast.success("Estado de la cotización actualizado.");
     } catch (error: any) {
       toast.error(error?.message || "No se pudo actualizar el estado de la cotización.");
@@ -363,6 +411,10 @@ function EstimatesPage() {
   const productById = useMemo(
     () => new Map(productsCrud.data.map((product) => [product.id, product])),
     [productsCrud.data],
+  );
+  const opportunityById = useMemo(
+    () => new Map(opportunitiesCrud.data.map((opportunity) => [opportunity.id, opportunity])),
+    [opportunitiesCrud.data],
   );
 
   const filteredEstimates = useMemo(() => {
@@ -382,10 +434,13 @@ function EstimatesPage() {
         !needle ||
         estimate.title.toLowerCase().includes(needle) ||
         String(estimate.number || "").includes(needle) ||
-        clientName.toLowerCase().includes(needle);
+        clientName.toLowerCase().includes(needle) ||
+        (estimate.deal_id
+          ? opportunityById.get(estimate.deal_id)?.name.toLowerCase().includes(needle)
+          : false);
       return matchesStatus && matchesSearch;
     });
-  }, [clientById, estimatesCrud.data, leadById, search, statusFilter]);
+  }, [clientById, estimatesCrud.data, leadById, opportunityById, search, statusFilter]);
 
   const totals = useMemo(() => calculateTotals(lineItems, form), [lineItems, form]);
   const currentAssigneeName = profile?.full_name || profile?.user_id || "Responsable";
@@ -456,10 +511,16 @@ function EstimatesPage() {
       ...current,
       clientId,
       leadId: null,
+      dealId:
+        current.dealId && opportunityById.get(current.dealId)?.client_id === clientId
+          ? current.dealId
+          : null,
       recipientName: client?.company_name || "",
       recipientAddress: client?.address || "",
       recipientCity: client?.city || "",
+      recipientState: client?.state || "",
       recipientCountry: client?.country || "",
+      recipientZipCode: client?.postal_code || "",
       recipientEmail: client?.email || "",
       recipientPhone: client?.phone || "",
     }));
@@ -467,7 +528,7 @@ function EstimatesPage() {
 
   const fillRelated = (value: { id: string; type: "client" | "lead" } | null) => {
     if (!value) {
-      setForm((current) => ({ ...current, clientId: null, leadId: null }));
+      setForm((current) => ({ ...current, clientId: null, leadId: null, dealId: null }));
       return;
     }
     if (value.type === "client") {
@@ -479,15 +540,50 @@ function EstimatesPage() {
       ...current,
       clientId: null,
       leadId: value.id,
+      dealId:
+        current.dealId && opportunityById.get(current.dealId)?.lead_id === value.id
+          ? current.dealId
+          : null,
       recipientName:
         [lead?.first_name, lead?.last_name].filter(Boolean).join(" ") || lead?.company_name || "",
       recipientAddress: lead?.address || "",
       recipientCity: lead?.city || "",
+      recipientState: lead?.state || "",
       recipientCountry: lead?.country || "",
+      recipientZipCode: lead?.postal_code || "",
       recipientEmail: lead?.email || "",
       recipientPhone: lead?.phone || "",
     }));
   };
+
+  const fillOpportunity = useCallback((dealId: string | null) => {
+    const opportunity = dealId ? opportunityById.get(dealId) : null;
+    if (!opportunity) {
+      setForm((current) => ({ ...current, dealId: null }));
+      return;
+    }
+
+    const client = opportunity.client_id ? clientById.get(opportunity.client_id) : null;
+    const lead = opportunity.lead_id ? leadById.get(opportunity.lead_id) : null;
+    setForm((current) => ({
+      ...current,
+      dealId: opportunity.id,
+      clientId: client?.id || null,
+      leadId: client ? null : lead?.id || null,
+      recipientName:
+        client?.company_name ||
+        [lead?.first_name, lead?.last_name].filter(Boolean).join(" ") ||
+        lead?.company_name ||
+        "",
+      recipientAddress: client?.address || lead?.address || "",
+      recipientCity: client?.city || lead?.city || "",
+      recipientState: client?.state || lead?.state || "",
+      recipientCountry: client?.country || lead?.country || "",
+      recipientZipCode: client?.postal_code || lead?.postal_code || "",
+      recipientEmail: client?.email || lead?.email || "",
+      recipientPhone: client?.phone || lead?.phone || "",
+    }));
+  }, [clientById, leadById, opportunityById]);
 
   const productToLine = (
     product: Product,
@@ -542,13 +638,35 @@ function EstimatesPage() {
     setForm(createEmptyForm(currencySettings.baseCurrency));
   };
 
-  const openNewBuilder = () => {
-    const baseCurrency = currencySettings.baseCurrency;
-    setEditingEstimate(null);
-    setForm(createEmptyForm(baseCurrency));
-    setLineItems([emptyLine(baseCurrency)]);
-    setBuilderOpen(true);
-  };
+  const openNewBuilder = useCallback(() => {
+    setCreatorDealId(null);
+    setCreatorOpen(true);
+  }, []);
+
+  useEffect(() => {
+    if (!requestedDealId || !profile?.company_id || prefilledDealIdRef.current === requestedDealId) {
+      return;
+    }
+    if (opportunitiesCrud.loading) return;
+
+    if (!opportunityById.has(requestedDealId)) {
+      prefilledDealIdRef.current = requestedDealId;
+      toast.error("No se encontró la oportunidad para crear la cotización.");
+      void navigate({ search: (previous) => ({ ...previous, dealId: undefined }), replace: true });
+      return;
+    }
+
+    prefilledDealIdRef.current = requestedDealId;
+    setCreatorDealId(requestedDealId);
+    setCreatorOpen(true);
+    void navigate({ search: (previous) => ({ ...previous, dealId: undefined }), replace: true });
+  }, [
+    navigate,
+    opportunityById,
+    opportunitiesCrud.loading,
+    profile?.company_id,
+    requestedDealId,
+  ]);
 
   const openEditBuilder = (estimate: Estimate) => {
     const currency = normalizeCurrency(estimate.currency || currencySettings.baseCurrency);
@@ -562,6 +680,7 @@ function EstimatesPage() {
       validUntil: estimate.expiry_date || "",
       clientId: estimate.client_id || null,
       leadId: estimate.lead_id || null,
+      dealId: estimate.deal_id || null,
       productId: data.productId || null,
       currency,
       status: estimate.status || "Draft",
@@ -586,6 +705,25 @@ function EstimatesPage() {
     setLineItems([emptyLine(currency)]);
     setBuilderOpen(true);
   };
+
+  useEffect(() => {
+    if (!requestedEditId || !profile?.company_id || openedEditIdRef.current === requestedEditId) return;
+    openedEditIdRef.current = requestedEditId;
+    const companyId = profile.company_id;
+    let active = true;
+    void (async () => {
+      const { data, error } = await supabase.from("estimates").select("*")
+        .eq("company_id", companyId).eq("id", requestedEditId).maybeSingle();
+      if (!active) return;
+      if (error || !data) {
+        toast.error(error?.message || "No se encontró la cotización para editar.");
+      } else {
+        openEditBuilder(data as Estimate);
+      }
+      void navigate({ search: (previous) => ({ ...previous, editId: undefined }), replace: true });
+    })();
+    return () => { active = false; };
+  }, [requestedEditId, profile?.company_id]);
 
   const changeCurrency = (currencyValue: string) => {
     const nextCurrency = normalizeCurrency(currencyValue);
@@ -678,10 +816,11 @@ function EstimatesPage() {
       title: form.title.trim(),
       client_id: form.clientId,
       lead_id: form.leadId || null,
+      deal_id: form.dealId || null,
       subtotal: nextTotals.subtotal,
       tax: nextTotals.taxTotal,
       total: nextTotals.total,
-      status: form.status,
+      status: editingEstimate?.status || "Draft",
       date_issued: form.documentDate,
       expiry_date: form.validUntil || null,
       notes: form.notes || null,
@@ -801,11 +940,6 @@ function EstimatesPage() {
   };
 
   const openEstimatePreview = (estimate: Estimate) => {
-    if (!estimate.public_token) {
-      toast.error("Esta cotización todavía no tiene una vista previa disponible.");
-      return;
-    }
-
     setPreviewEstimate(estimate);
   };
 
@@ -835,12 +969,23 @@ function EstimatesPage() {
   };
 
   const convertEstimate = async (estimate: Estimate) => {
+    if (estimate.status !== "Accepted") {
+      toast.error("Acepta la cotización antes de crear la factura.");
+      return;
+    }
+    if (estimate.status === "Accepted" && estimate.deal_id && !estimate.is_primary) {
+      toast.error("Solo la cotización principal aceptada puede convertirse en factura.");
+      return;
+    }
+
     try {
       const { data: result, error } = await (supabase as any).rpc("convert_estimate_to_invoice", {
         p_estimate_id: estimate.id,
       });
       if (error) throw error;
       const first = Array.isArray(result) ? result[0] : result;
+      if (first?.invoice_id) setInvoiceByEstimateId((current) => ({ ...current, [estimate.id]: first.invoice_id }));
+      setPreviewEstimate((current) => current?.id === estimate.id ? { ...current, status: "Converted" } : current);
       toast.success(
         first?.created
           ? "Cotización convertida en factura."
@@ -850,6 +995,19 @@ function EstimatesPage() {
     } catch (error: any) {
       toast.error(error.message || "No se pudo convertir la cotización.");
     }
+  };
+
+  const viewEstimateInvoice = async (estimate: Estimate) => {
+    if (invoiceByEstimateId[estimate.id]) {
+      window.location.href = `/invoices?invoiceId=${encodeURIComponent(invoiceByEstimateId[estimate.id])}`;
+      return;
+    }
+    const { data, error } = await supabase.from("invoices").select("id").eq("estimate_id", estimate.id).eq("company_id", estimate.company_id).limit(1).maybeSingle();
+    if (error || !data?.id) {
+      toast.error("Esta cotización no tiene una factura vinculada.");
+      return;
+    }
+    window.location.href = `/invoices?invoiceId=${encodeURIComponent(data.id)}`;
   };
 
   return (
@@ -934,6 +1092,7 @@ function EstimatesPage() {
                   <TableHead className="pl-4 sm:pl-5">Número</TableHead>
                   <TableHead>Título</TableHead>
                   <TableHead>Cliente</TableHead>
+                  <TableHead className="hidden xl:table-cell">Oportunidad</TableHead>
                   <TableHead>Estado</TableHead>
                   <TableHead className="hidden md:table-cell">Monto</TableHead>
                   <TableHead className="hidden lg:table-cell">Vence</TableHead>
@@ -951,7 +1110,14 @@ function EstimatesPage() {
                       EST-{estimate.number || "—"}
                     </TableCell>
                     <TableCell>
-                      <div className="font-normal text-slate-900">{estimate.title}</div>
+                      <div className="flex items-center gap-2 font-normal text-slate-900">
+                        <span>{estimate.title}</span>
+                        {estimate.is_primary ? (
+                          <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700">
+                            Principal
+                          </span>
+                        ) : null}
+                      </div>
                       <div className="text-xs text-slate-500">
                         {estimate.reference || "Sin referencia"}
                       </div>
@@ -970,15 +1136,13 @@ function EstimatesPage() {
                             "—"
                           : "—"}
                     </TableCell>
+                    <TableCell className="hidden text-slate-600 xl:table-cell">
+                      {estimate.deal_id
+                        ? opportunityById.get(estimate.deal_id)?.name || "Oportunidad"
+                        : "—"}
+                    </TableCell>
                     <TableCell>
-                      <InlineStatusSelect
-                        value={estimate.status}
-                        options={STATUSES.map((status) => ({
-                          value: status,
-                          label: displayLabel(status),
-                        }))}
-                        onChange={(nextStatus) => updateEstimateStatus(estimate, nextStatus)}
-                      />
+                      <EstimateStatusActions status={estimate.status} onTransition={(nextStatus) => updateEstimateStatus(estimate, nextStatus)} />
                     </TableCell>
                     <TableCell className="hidden font-normal md:table-cell">
                       {formatCurrencyAmount(
@@ -1033,24 +1197,32 @@ function EstimatesPage() {
                           Editar
                         </Button>
 
-                        <Button
+                        {estimate.status === "Accepted" && !invoiceByEstimateId[estimate.id] ? <Button
                           type="button"
                           variant="ghost"
                           size="icon"
                           className="h-8 w-8 rounded-none border-0 border-b border-slate-200 bg-transparent px-0 text-slate-600 shadow-none hover:bg-transparent hover:text-slate-950"
                           onClick={() => void convertEstimate(estimate)}
-                          title="Convertir en factura"
+                          disabled={Boolean(estimate.deal_id) && !estimate.is_primary}
+                          title={
+                            estimate.status === "Accepted" &&
+                            estimate.deal_id &&
+                            !estimate.is_primary
+                              ? "Solo la cotización principal se puede convertir"
+                              : "Convertir en factura"
+                          }
                           aria-label="Convertir en factura"
                         >
                           <FileText className="h-4 w-4" />
-                        </Button>
+                        </Button> : null}
+                        {invoiceByEstimateId[estimate.id] || estimate.status === "Converted" ? <Button type="button" variant="outline" size="sm" onClick={() => void viewEstimateInvoice(estimate)}>Ver factura</Button> : null}
                       </div>
                     </TableCell>
                   </TableRow>
                 ))}
                 {filteredEstimates.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={7} className="py-10 text-center text-slate-500">
+                    <TableCell colSpan={8} className="py-10 text-center text-slate-500">
                       No hay cotizaciones para mostrar.
                     </TableCell>
                   </TableRow>
@@ -1061,53 +1233,25 @@ function EstimatesPage() {
         </section>
       </div>
 
-      <Dialog
+      <EstimateWorkspaceDialog
+        estimateId={previewEstimate?.id || null}
         open={Boolean(previewEstimate)}
-        onOpenChange={(open) => {
-          if (!open) setPreviewEstimate(null);
+        onOpenChange={(open) => { if (!open) setPreviewEstimate(null); }}
+        onChanged={() => void estimatesCrud.fetch()}
+        onEdit={(estimateId) => {
+          const selected = estimatesCrud.data.find((row) => row.id === estimateId) || previewEstimate;
+          if (!selected) return;
+          setPreviewEstimate(null);
+          openEditBuilder(selected);
         }}
-      >
-        <DialogContent className="flex h-[100dvh] w-screen max-w-none flex-col overflow-hidden rounded-none border-0 bg-white p-0 shadow-none sm:h-[94dvh] sm:w-[96vw] sm:max-w-[1180px] sm:rounded-lg sm:border sm:border-slate-200">
-          <DialogHeader className="border-b border-slate-200 px-5 py-4">
-            <div className="flex items-center justify-between gap-4 pr-8">
-              <div className="min-w-0">
-                <DialogTitle className="truncate text-xl font-semibold text-slate-950">
-                  {previewEstimate?.title || "Vista previa de cotización"}
-                </DialogTitle>
-                <p className="mt-1 text-sm text-slate-500">
-                  EST-{previewEstimate?.number || "—"} ·{" "}
-                  {displayLabel(previewEstimate?.status || "Draft")}
-                </p>
-              </div>
-              {previewEstimate ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => openPublicEstimate(previewEstimate)}
-                >
-                  <ExternalLink className="mr-2 h-4 w-4" />
-                  Abrir en otra pestaña
-                </Button>
-              ) : null}
-            </div>
-          </DialogHeader>
+      />
 
-          <div className="min-h-0 flex-1 bg-slate-100">
-            {previewEstimate?.public_token ? (
-              <iframe
-                title={`Vista previa de la cotización EST-${previewEstimate.number || "—"}`}
-                src={`/estimate/public/${previewEstimate.public_token}`}
-                className="h-full w-full border-0 bg-white"
-              />
-            ) : (
-              <div className="flex h-full items-center justify-center p-8 text-sm text-slate-500">
-                Esta cotización todavía no tiene una vista previa disponible.
-              </div>
-            )}
-          </div>
-        </DialogContent>
-      </Dialog>
+      <EstimateCreatorDialog
+        open={creatorOpen}
+        onOpenChange={setCreatorOpen}
+        dealId={creatorDealId}
+        onCreated={() => void estimatesCrud.fetch()}
+      />
 
       <Dialog
         open={builderOpen}
@@ -1145,6 +1289,7 @@ function EstimatesPage() {
                 lineItems={lineItems}
                 totals={totals}
                 statuses={STATUSES}
+                hideStatus
                 formatStatusLabel={displayLabel}
                 currentAssigneeName={currentAssigneeName}
                 clientOptions={clientsCrud.data.map((client) => ({
@@ -1158,6 +1303,10 @@ function EstimatesPage() {
                     lead.company_name ||
                     "Prospecto sin nombre",
                 }))}
+                dealOptions={opportunitiesCrud.data.map((opportunity) => ({
+                  value: opportunity.id,
+                  label: opportunity.name,
+                }))}
                 productOptions={productsCrud.data.map((product) => ({
                   value: product.id,
                   label: product.name,
@@ -1169,6 +1318,7 @@ function EstimatesPage() {
                 onCurrencyChange={changeCurrency}
                 onClientChange={fillClient}
                 onRelatedChange={fillRelated}
+                onDealChange={fillOpportunity}
                 onProductChange={chooseBaseProduct}
                 onAddProductLine={addProductLine}
                 onAddBlankLine={() =>
@@ -1185,7 +1335,9 @@ function EstimatesPage() {
                       : current.filter((line) => line.id !== id),
                   )
                 }
-                normalizeMoneyInput={normalizeCurrencyInput}
+                normalizeMoneyInput={(value, currency) =>
+                  normalizeCurrencyInput(value, currency || form.currency)
+                }
               />
             </div>
           </ScrollArea>

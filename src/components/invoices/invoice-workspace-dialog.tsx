@@ -23,6 +23,7 @@ import { TabsContent } from "@/components/ui/tabs";
 import { useAuth } from "@/hooks/use-auth";
 import { supabase } from "@/integrations/supabase/client";
 import { logActivityEvent } from "@/lib/activity-log";
+import { getInvoiceState } from "@/lib/invoices/invoice-state";
 
 type DetailField = {
   label: string;
@@ -45,6 +46,7 @@ export function InvoiceWorkspaceDialog({
   workspaceMode = "view",
   editorConfig,
   financialStatus,
+  hasPartialPayment = false,
   actions,
   summaryFields,
   issuerFields,
@@ -81,6 +83,7 @@ export function InvoiceWorkspaceDialog({
   workspaceMode?: "view" | "create" | "edit";
   editorConfig?: Omit<InvoiceEditorProps, "mode">;
   financialStatus: string;
+  hasPartialPayment?: boolean;
   actions: ReactNode;
   summaryFields: DetailField[];
   issuerFields: DetailField[];
@@ -277,7 +280,23 @@ export function InvoiceWorkspaceDialog({
             : invoice.number || "Factura"
       }
       srTitle={`${workspaceMode === "create" ? "Nueva factura" : "Factura"} ${invoice.number || ""}`.trim()}
-      status={isViewMode ? <StatusBadge status={financialStatus} /> : null}
+      status={
+        isViewMode ? (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-xs text-slate-500">Documento</span>
+            <StatusBadge status={getInvoiceState(invoice, null, "").documentStatus} />
+            {getInvoiceState(invoice, null, "").documentStatus === "Sent" ? (
+              <>
+                <span className="text-xs text-slate-500">Cobro</span>
+                <StatusBadge status={financialStatus} />
+                {hasPartialPayment && financialStatus === "Overdue" ? (
+                  <span className="text-xs text-slate-500">Pago parcial</span>
+                ) : null}
+              </>
+            ) : null}
+          </div>
+        ) : null
+      }
       meta={
         isViewMode ? (
           <>
@@ -315,6 +334,7 @@ export function InvoiceWorkspaceDialog({
             <InvoiceDetailsSummary
               invoice={invoice}
               financialStatus={financialStatus}
+              hasPartialPayment={hasPartialPayment}
               fields={summaryFields}
               items={items}
               itemsLoading={itemsLoading}

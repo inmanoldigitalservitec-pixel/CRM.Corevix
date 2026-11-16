@@ -45,7 +45,7 @@ import { useCompanyTaxes } from "@/hooks/use-company-taxes";
 import { useCrud } from "@/hooks/use-crud";
 import { usePermissions } from "@/hooks/use-permissions";
 import { supabase } from "@/integrations/supabase/client";
-import { isPaidInvoiceStatus, normalizeStatus } from "@/lib/crm/status";
+import { isPaidInvoiceStatus } from "@/lib/crm/status";
 import { createAttentionNotification } from "@/lib/crm/attention-notifications";
 import { resolveInvoiceProjectRelations } from "@/lib/projects/project-relations";
 import { InvoiceActionsMenu } from "@/components/invoices/invoice-actions-menu";
@@ -61,6 +61,7 @@ import {
   type PaymentFormInitialValues,
 } from "@/components/payments/payment-form-dialog";
 import { loadInvoicePaymentBalance } from "@/lib/payments/invoice-payment-balance";
+import { getInvoiceState } from "@/lib/invoices/invoice-state";
 import { DRAFT_INVOICE_PAYMENT_MESSAGE } from "@/lib/payments/invoice-payment-policy";
 import type { InvoiceActivityEvent } from "@/components/invoices/invoice-activity";
 import type { InvoiceDetailItem } from "@/components/invoices/invoice-items-view";
@@ -70,17 +71,12 @@ import {
   formatInvoiceMoney,
   getInvoiceBalance,
   getInvoiceCurrency,
-  getInvoiceOperationalStatus,
   getInvoicePrimaryAction,
   isInvoiceCancelled,
   isInvoiceDraft,
-  isInvoiceOverdue,
-  isInvoicePaid,
-  isInvoicePending,
   isoToday,
   matchesAmountFilter,
   matchesDueFilter,
-  matchesOperationalFilter,
   mergeAddressParts,
   type InvoiceAmountFilter,
   type InvoiceDueFilter,
@@ -96,7 +92,7 @@ export const Route = createFileRoute("/invoices")({
   head: () => ({ meta: [{ title: "Facturas — Corevix CRM" }] }),
 });
 
-const INVOICE_STATUSES = ["Draft", "Sent", "Paid", "Overdue", "Cancelled"];
+const INVOICE_DOCUMENT_STATUSES = ["Draft", "Sent", "Cancelled"];
 const INVOICE_STATUS_LABELS: Record<string, string> = {
   Draft: "Borrador",
   Sent: "Enviada",
@@ -112,6 +108,7 @@ interface Invoice {
   number: string;
   client_id: string | null;
   proposal_id?: string | null;
+  estimate_id?: string | null;
   product_id?: string | null;
   subtotal: number;
   tax: number | null;
@@ -284,6 +281,21 @@ type ProposalOption = {
   description?: string | null;
   notes?: string | null;
 };
+type EstimateOption = {
+  id: string;
+  company_id: string;
+  number: number | null;
+  title: string;
+  client_id: string | null;
+  deal_id: string | null;
+  is_primary: boolean;
+  status: string;
+  currency: string | null;
+  subtotal: number | null;
+  discount_type: string | null;
+  discount_value: number | null;
+  notes: string | null;
+};
 
 function InvoicesPage() {
   const { profile, user } = useAuth();
@@ -339,6 +351,16 @@ function InvoicesPage() {
     ascending: false,
   });
 
+  useEffect(() => {
+    const refreshFinancials = () => {
+      setPaymentReceiptsRefreshKey((current) => current + 1);
+      void fetch();
+    };
+    window.addEventListener("corevix:invoice-financials-changed", refreshFinancials);
+    return () =>
+      window.removeEventListener("corevix:invoice-financials-changed", refreshFinancials);
+  }, [fetch]);
+
   const { data: products } = useCrud<ProductOption>({
     table: "products",
     select:
@@ -360,6 +382,14 @@ function InvoicesPage() {
     orderBy: "updated_at",
     ascending: false,
     limit: 200,
+  });
+
+  const { data: estimates, fetch: fetchEstimates } = useCrud<EstimateOption>({
+    table: "estimates",
+    select: "id,company_id,number,title,client_id,deal_id,is_primary,status,currency,subtotal,discount_type,discount_value,notes",
+    orderBy: "updated_at",
+    ascending: false,
+    fetchAll: true,
   });
 
   useEffect(() => {
@@ -456,33 +486,21 @@ function InvoicesPage() {
 
   const getFinancialBalance = (invoice: Invoice) => invoiceFinancialById[invoice.id] || null;
 
+  const invoiceState = (invoice: Invoice, today = isoToday()) =>
+    getInvoiceState(invoice, getFinancialBalance(invoice), today);
+
   const isFinanciallyPaid = (invoice: Invoice) => {
-    if (isInvoiceDraft(invoice) || isInvoiceCancelled(invoice)) return false;
-    const balance = getFinancialBalance(invoice);
-    return balance ? balance.outstandingBalance <= 0 : isInvoicePaid(invoice);
+    return invoiceState(invoice).collectionStatus === "Paid";
   };
 
   const isFinanciallyPending = (invoice: Invoice) => {
-    if (isInvoiceDraft(invoice) || isInvoiceCancelled(invoice)) return false;
-    const balance = getFinancialBalance(invoice);
-    return balance ? balance.outstandingBalance > 0 : isInvoicePending(invoice);
-  };
-
-  const isFinanciallyPartiallyPaid = (invoice: Invoice) => {
-    const balance = getFinancialBalance(invoice);
-    return Boolean(balance && balance.outstandingBalance > 0 && balance.completedAmount > 0);
+    const status = invoiceState(invoice).collectionStatus;
+    return status === "Pending" || status === "Partially Paid" || status === "Overdue";
   };
 
   const getFinancialInvoiceStatus = (invoice: Invoice) => {
-    if (isInvoiceDraft(invoice) || isInvoiceCancelled(invoice)) {
-      return invoice.status;
-    }
-
-    if (isFinanciallyPaid(invoice)) return "Paid";
-    if (isFinanciallyPartiallyPaid(invoice)) return "Partially Paid";
-    if (isInvoiceOverdue(invoice, isoToday())) return "Overdue";
-
-    return invoice.status === "Paid" ? "Sent" : invoice.status;
+    const state = invoiceState(invoice);
+    return state.collectionStatus || state.documentStatus;
   };
 
   const matchesFinancialOperationalFilter = (
@@ -495,7 +513,7 @@ function InvoicesPage() {
     if (filter === "paid") return isFinanciallyPaid(invoice);
     if (filter === "pending") return isFinanciallyPending(invoice);
     if (filter === "overdue") {
-      return isFinanciallyPending(invoice) && isInvoiceOverdue(invoice, todayIsoValue);
+      return invoiceState(invoice, todayIsoValue).isOverdue;
     }
     return true;
   };
@@ -505,6 +523,16 @@ function InvoicesPage() {
   const canViewProjects = can("projects.view_all") || can("projects.view_assigned");
 
   const displayInvoiceStatus = (status: string) => INVOICE_STATUS_LABELS[status] || status || "—";
+  const documentActionOptions = (invoice: Invoice) => {
+    const status = invoiceState(invoice).documentStatus;
+    const available =
+      status === "Draft"
+        ? ["Draft", "Sent"]
+        : status === "Sent"
+          ? ["Sent", "Cancelled"]
+          : ["Cancelled"];
+    return available.map((value) => ({ value, label: displayInvoiceStatus(value) }));
+  };
   const sendInvoiceNotification = async (title: string, message: string) => {
     if (!profile?.company_id || !user?.id) return;
     await createAttentionNotification(
@@ -596,14 +624,16 @@ function InvoicesPage() {
         `${i.number} ${i.notes || ""} ${p?.number || ""} ${p?.title || ""} ${prod?.name || ""} ${client?.company_name || ""} ${client?.contact_person || ""} ${client?.email || ""} ${(invoiceData as any).clientEmail || ""} ${(invoiceData as any).clientName || ""} ${(invoiceData as any).clientCompany || ""} ${(invoiceData as any).productName || ""} ${(invoiceData as any).relatedProposalNumber || ""} ${(invoiceData as any).relatedProposalTitle || ""}`.toLowerCase();
       const matchSearch = !q || haystack.includes(q);
       const matchStatus =
-        statusFilter === "all" || normalizeStatus(i.status) === normalizeStatus(statusFilter);
+        statusFilter === "all" || invoiceState(i, today).documentStatus === statusFilter;
       const matchClient = clientFilter === "all" || i.client_id === clientFilter;
       return (
         matchSearch &&
         matchStatus &&
         matchClient &&
         matchesFinancialOperationalFilter(i, operationalFilter, today) &&
-        matchesDueFilter(i, dueFilter, today) &&
+        (dueFilter === "overdue"
+          ? invoiceState(i, today).isOverdue
+          : matchesDueFilter(i, dueFilter, today)) &&
         matchesAmountFilter(i, amountFilter)
       );
     });
@@ -807,9 +837,7 @@ function InvoicesPage() {
   const invoiceMetrics = useMemo(() => {
     const today = isoToday();
     const pending = data.filter((invoice) => isFinanciallyPending(invoice));
-    const overdue = data.filter(
-      (invoice) => isFinanciallyPending(invoice) && isInvoiceOverdue(invoice, today),
-    );
+    const overdue = data.filter((invoice) => invoiceState(invoice, today).isOverdue);
     const paid = data.filter((invoice) => isFinanciallyPaid(invoice));
     const collected = data.filter((invoice) => {
       const balance = getFinancialBalance(invoice);
@@ -902,11 +930,13 @@ function InvoicesPage() {
   };
 
   const collectionLabel = (invoice: Invoice) => {
-    if (isInvoiceDraft(invoice)) return "Borrador";
-    if (isInvoiceCancelled(invoice)) return "Cancelada";
-    if (isFinanciallyPaid(invoice)) return "Cobrado";
-    if (isFinanciallyPartiallyPaid(invoice)) return "Parcial";
-    if (isInvoiceOverdue(invoice, isoToday())) return "Vencido";
+    const state = invoiceState(invoice);
+    if (state.documentStatus === "Draft") return "No emitida";
+    if (state.documentStatus === "Cancelled") return "Cancelada";
+    if (state.collectionStatus === "Paid") return "Cobrado";
+    if (state.collectionStatus === "Overdue")
+      return state.hasPartialPayment ? "Vencido · pago parcial" : "Vencido";
+    if (state.collectionStatus === "Partially Paid") return "Pago parcial";
     return "Pendiente";
   };
 
@@ -1397,6 +1427,7 @@ function InvoicesPage() {
       number: clean(draft.number) || `INV-${Date.now().toString().slice(-6)}`,
       client_id: draft.client_id || null,
       proposal_id: draft.proposal_id || null,
+      estimate_id: draft.estimate_id || null,
       product_id: draft.product_id || null,
       tax,
       discount,
@@ -1451,7 +1482,7 @@ function InvoicesPage() {
     setEditorError(null);
     try {
       const db = supabase as any;
-      const { data: savedResult, error: saveError } = await db.rpc("save_invoice_with_items", {
+      const { data: savedResult, error: saveError } = await db.rpc("save_invoice_with_estimate", {
         p_invoice_id: editItem?.id || null,
         p_invoice: record,
         p_items: rows.map((row) => ({
@@ -1542,6 +1573,7 @@ function InvoicesPage() {
       setLoadedInvoiceItemCount((savedItems || []).length);
       setSelected(saved as Invoice);
       await fetch();
+      if (draft.estimate_id) await fetchEstimates();
       if (closeAfterSave) {
         setDrawerOpen(false);
         setDrawerMode("view");
@@ -1616,6 +1648,7 @@ function InvoicesPage() {
       status: editItem?.status || "Draft",
       client_id: editItem?.client_id || null,
       proposal_id: editItem?.proposal_id || null,
+      estimate_id: editItem?.estimate_id || null,
       product_id: editItem?.product_id || null,
       currency,
       date_issued: editItem?.date_issued || today,
@@ -1679,8 +1712,15 @@ function InvoicesPage() {
   const selectedCurrency = selected ? getInvoiceDisplayCurrency(selected) : "USD";
   const selectedClient = selected?.client_id ? clientsById[selected.client_id] : null;
   const selectedProposal = selected?.proposal_id ? proposalsById[selected.proposal_id] : null;
+  const selectedEstimate = selected?.estimate_id
+    ? estimates.find((estimate) => estimate.id === selected.estimate_id)
+    : null;
   const selectedProduct = selected?.product_id ? productsById[selected.product_id] : null;
-  const selectedBalance = selectedFinancialBalance ?? (selected ? getInvoiceBalance(selected) : 0);
+  const selectedBalance =
+    selectedFinancialBalance ??
+    (selected
+      ? (getFinancialBalance(selected)?.outstandingBalance ?? getInvoiceBalance(selected))
+      : 0);
   const selectedSummaryFields = selected
     ? [
         { label: "Número", value: selected.number, mono: true },
@@ -1695,6 +1735,12 @@ function InvoicesPage() {
             null,
         },
         { label: "Producto / servicio", value: getProductName(selected) },
+        {
+          label: "Cotización",
+          value: selectedEstimate
+            ? `${selectedEstimate.number ? `EST-${selectedEstimate.number} · ` : ""}${selectedEstimate.title}`
+            : selected.estimate_id ? "Cotización vinculada" : null,
+        },
         {
           label: "Propuesta",
           value:
@@ -1880,10 +1926,7 @@ function InvoicesPage() {
             meta: [
               {
                 label: "Vencidas",
-                value: data.filter(
-                  (invoice) =>
-                    isFinanciallyPending(invoice) && isInvoiceOverdue(invoice, isoToday()),
-                ).length,
+                value: data.filter((invoice) => invoiceState(invoice).isOverdue).length,
                 tone: "red",
               },
               {
@@ -1903,11 +1946,11 @@ function InvoicesPage() {
         <div className="grid min-w-0 flex-1 grid-cols-2 gap-2">
           <Select value={statusFilter} onValueChange={setStatusFilter}>
             <CrmDetailSelectTrigger className="h-9 text-[12px]">
-              <SelectValue placeholder="Estado" />
+              <SelectValue placeholder="Documento" />
             </CrmDetailSelectTrigger>
             <SelectContent align="end">
-              <SelectItem value="all">Todos los estados</SelectItem>
-              {INVOICE_STATUSES.map((status) => (
+              <SelectItem value="all">Todos los documentos</SelectItem>
+              {INVOICE_DOCUMENT_STATUSES.map((status) => (
                 <SelectItem key={status} value={status}>
                   {displayInvoiceStatus(status)}
                 </SelectItem>
@@ -1982,11 +2025,11 @@ function InvoicesPage() {
             </Select>
             <Select value={statusFilter} onValueChange={setStatusFilter}>
               <CrmDetailSelectTrigger className="w-36">
-                <SelectValue placeholder="Estado" />
+                <SelectValue placeholder="Documento" />
               </CrmDetailSelectTrigger>
               <SelectContent>
-                <SelectItem value="all">Estado</SelectItem>
-                {INVOICE_STATUSES.map((status) => (
+                <SelectItem value="all">Documento</SelectItem>
+                {INVOICE_DOCUMENT_STATUSES.map((status) => (
                   <SelectItem key={status} value={status}>
                     {displayInvoiceStatus(status)}
                   </SelectItem>
@@ -2106,11 +2149,11 @@ function InvoicesPage() {
                   <TableHeader>
                     <TableRow className="bg-white">
                       <TableHead className="min-w-[280px] pl-4">Factura</TableHead>
-                      <TableHead>Estado</TableHead>
+                      <TableHead>Documento</TableHead>
                       <TableHead className="min-w-[120px]">Emitida</TableHead>
                       <TableHead className="min-w-[140px]">Vencimiento</TableHead>
                       <TableHead className="min-w-[140px] text-right">Total</TableHead>
-                      <TableHead className="min-w-[120px]">Cobro</TableHead>
+                      <TableHead className="min-w-[150px]">Cobro</TableHead>
                       <TableHead className="min-w-[160px] pr-4 text-right">Acción</TableHead>
                     </TableRow>
                   </TableHeader>
@@ -2147,11 +2190,8 @@ function InvoicesPage() {
                           </TableCell>
                           <TableCell data-demo={index === 0 ? "invoice-status" : undefined}>
                             <InlineStatusSelect
-                              value={invoice.status}
-                              options={INVOICE_STATUSES.map((status) => ({
-                                value: status,
-                                label: displayInvoiceStatus(status),
-                              }))}
+                              value={invoiceState(invoice).documentStatus}
+                              options={documentActionOptions(invoice)}
                               onChange={(nextStatus) => applyStatusQuick(invoice, nextStatus)}
                             />
                           </TableCell>
@@ -2180,7 +2220,10 @@ function InvoicesPage() {
                                 className="h-8 bg-transparent px-0 hover:bg-transparent"
                                 onClick={() => runPrimaryInvoiceAction(invoice)}
                               >
-                                {getInvoicePrimaryAction(invoice, hasProject)}
+                                {getInvoicePrimaryAction(
+                                  { ...invoice, status: getFinancialInvoiceStatus(invoice) },
+                                  hasProject,
+                                )}
                               </CrmDetailLineButton>
                               {renderActionsMenu(invoice)}
                             </div>
@@ -2202,15 +2245,12 @@ function InvoicesPage() {
                       client={getClientLabel(invoice)}
                       service={getProductName(invoice)}
                       proposal={getProposalNumber(invoice)}
-                      status={getFinancialInvoiceStatus(invoice)}
+                      status={invoiceState(invoice).documentStatus}
                       total={formatInvoiceMoney(invoice.total, getInvoiceDisplayCurrency(invoice))}
                       dueLabel={invoiceDueLabel(invoice)}
                       collectionLabel={collectionLabel(invoice)}
                       actionMenu={renderActionsMenu(invoice)}
-                      statusOptions={INVOICE_STATUSES.map((status) => ({
-                        value: status,
-                        label: displayInvoiceStatus(status),
-                      }))}
+                      statusOptions={documentActionOptions(invoice)}
                       onStatusChange={(nextStatus) => applyStatusQuick(invoice, nextStatus)}
                       onOpen={() => openInvoiceDetail(invoice)}
                       onOpenProject={
@@ -2244,7 +2284,7 @@ function InvoicesPage() {
                   initialDraft: editorInitialDraft,
                   clients,
                   products,
-                  proposals,
+                  estimates,
                   taxes: salesTaxes,
                   livePreview: true,
                   issuerDefaults: issuerCompany,
@@ -2277,6 +2317,7 @@ function InvoicesPage() {
               : undefined
           }
           financialStatus={selected ? getFinancialInvoiceStatus(selected) : "Draft"}
+          hasPartialPayment={selected ? invoiceState(selected).hasPartialPayment : false}
           actions={drawerMode === "view" ? selectedDetailActions : null}
           summaryFields={selected ? selectedSummaryFields : []}
           issuerFields={selected ? selectedIssuerFields : []}

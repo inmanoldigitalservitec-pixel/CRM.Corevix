@@ -60,7 +60,7 @@ import { logActivityEvent } from "@/lib/activity-log";
 import { cn } from "@/lib/utils";
 import { isExplicitZeroPrice } from "@/lib/proposals/explicit-zero-price";
 
-type ProposalWorkspaceProposal = {
+export type ProposalWorkspaceProposal = {
   id: string;
   number: string;
   title: string;
@@ -101,19 +101,19 @@ type ProposalWorkspaceProposal = {
   updated_at: string;
 };
 
-type ProposalWorkspaceClient = {
+export type ProposalWorkspaceClient = {
   company_name: string;
   contact_person: string | null;
   email: string | null;
   phone: string | null;
 };
 
-type ProposalWorkspaceProduct = {
+export type ProposalWorkspaceProduct = {
   name: string;
   category: string | null;
 };
 
-type ProposalWorkspaceItem = {
+export type ProposalWorkspaceItem = {
   id: string;
   item_name: string;
   description: string | null;

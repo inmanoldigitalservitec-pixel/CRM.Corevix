@@ -79,6 +79,8 @@ import { createAttentionNotification } from "@/lib/crm/attention-notifications";
 import { QuickCreateDialog } from "@/components/crm/quick-create-dialog";
 import { LeadNotesPanel } from "@/components/leads/lead-notes-panel";
 import { LeadFilesPanel } from "@/components/leads/lead-files-panel";
+import { OpportunityQuoteProducts } from "@/components/estimates/opportunity-quote-products";
+import { acceptedOpportunityProducts } from "@/lib/estimates/opportunity-products";
 import { fetchAllPages } from "@/lib/fetch-all-pages";
 import { findLeadClientMatches, type ClientContactMatch } from "@/lib/lead-client-match";
 import { projectBudgetFromSale } from "@/lib/crm/project-budget";
@@ -249,17 +251,6 @@ type ProductRow = {
   base_price?: number | null;
   currency?: string | null;
   is_active?: boolean | null;
-};
-
-type DealProductRow = {
-  id: string;
-  deal_id: string;
-  product_id: string | null;
-  custom_name?: string | null;
-  custom_description?: string | null;
-  quantity: number | null;
-  unit_price: number | null;
-  total_price: number | null;
 };
 
 type LeadActivityLogRow = {
@@ -759,17 +750,7 @@ function LeadsPage() {
   const [dealStages, setDealStages] = useState<DealStageRow[]>([]);
   const [leadDeals, setLeadDeals] = useState<DealRow[]>([]);
   const [leadDealsLoading, setLeadDealsLoading] = useState(false);
-  const [activeProducts, setActiveProducts] = useState<ProductRow[]>([]);
-  const [dealProducts, setDealProducts] = useState<DealProductRow[]>([]);
-  const [dealProductsByProductId, setDealProductsByProductId] = useState<
-    Record<string, ProductRow | undefined>
-  >({});
   const [editingDeal, setEditingDeal] = useState<DealRow | null>(null);
-  const [dealProductDraft, setDealProductDraft] = useState({
-    product_id: "",
-    quantity: "1",
-    unit_price: "",
-  });
 
   const [savingDeal, setSavingDeal] = useState(false);
   const [closingDeal, setClosingDeal] = useState<"won" | "lost" | null>(null);
@@ -1188,8 +1169,6 @@ function LeadsPage() {
   const refreshLeadDeals = useCallback(async () => {
     if (!profile?.company_id || !selectedLeadId) {
       setLeadDeals([]);
-      setDealProducts([]);
-      setDealProductsByProductId({});
       return;
     }
 
@@ -1220,56 +1199,6 @@ function LeadsPage() {
       setDealStages((stagesData || []) as DealStageRow[]);
       setLeadDeals(nextDeals);
 
-      const deal = nextDeals[0];
-      if (!deal) {
-        setDealProducts([]);
-        setDealProductsByProductId({});
-        return;
-      }
-
-      const [{ data: productsData }, { data: dealProductsData, error: dealProductsError }] =
-        await Promise.all([
-          db
-            .from("products")
-            .select("id,name,category,base_price,currency,is_active")
-            .eq("company_id", profile.company_id)
-            .eq("is_active", true)
-            .order("name", { ascending: true })
-            .limit(200),
-          db
-            .from("deal_products")
-            .select(
-              "id,deal_id,product_id,custom_name,custom_description,quantity,unit_price,total_price",
-            )
-            .eq("company_id", profile.company_id)
-            .eq("deal_id", deal.id)
-            .order("created_at", { ascending: true }),
-        ]);
-
-      if (dealProductsError) throw dealProductsError;
-
-      const productsList = (productsData || []) as ProductRow[];
-      const dealProductsList = (dealProductsData || []) as DealProductRow[];
-      const productMap: Record<string, ProductRow | undefined> = {};
-      for (const product of productsList) productMap[String(product.id)] = product;
-
-      const missingProductIds = dealProductsList
-        .map((item) => (item.product_id ? String(item.product_id) : ""))
-        .filter((id) => id && !productMap[id]);
-      if (missingProductIds.length) {
-        const { data: extraProducts } = await db
-          .from("products")
-          .select("id,name,category,base_price,currency,is_active")
-          .eq("company_id", profile.company_id)
-          .in("id", Array.from(new Set(missingProductIds)));
-        for (const product of (extraProducts || []) as ProductRow[]) {
-          productMap[String(product.id)] = product;
-        }
-      }
-
-      setActiveProducts(productsList);
-      setDealProducts(dealProductsList);
-      setDealProductsByProductId(productMap);
     } catch (error: any) {
       toast.error(error?.message || "No se pudo cargar la oportunidad del prospecto.");
     } finally {
@@ -1281,15 +1210,6 @@ function LeadsPage() {
     if (!detailOpen) return;
     void refreshLeadDeals();
   }, [detailOpen, refreshLeadDeals]);
-
-  useRealtimeTable({
-    table: "deal_products",
-    companyId: profile?.company_id || null,
-    enabled: Boolean(profile?.company_id && detailOpen),
-    onChange: () => {
-      void refreshLeadDeals();
-    },
-  });
 
   function leadNeedsFollowUp(lead: Lead) {
     const closed = lead.status === "Won" || lead.status === "Lost";
@@ -1560,51 +1480,6 @@ function LeadsPage() {
       notes: null,
     };
 
-    async function copyLeadProductsToDeal(dealId: string) {
-      const { data: leadProducts, error } = await (supabase as any)
-        .from("lead_products")
-        .select(
-          "product_id,custom_name,custom_description,quantity,unit_price,currency,estimated_total",
-        )
-        .eq("company_id", profile.company_id)
-        .eq("lead_id", lead.id)
-        .limit(20);
-      if (error) return;
-
-      const rows = (leadProducts || [])
-        .map((item: any) => {
-          const productId = item.product_id ? String(item.product_id) : null;
-          const customName = String(item.custom_name || "").trim();
-          if (!productId && !customName) return null;
-          const unitPrice = Number(item.unit_price ?? item.estimated_total ?? value ?? 0) || 0;
-          return {
-            company_id: profile.company_id,
-            deal_id: dealId,
-            product_id: productId,
-            custom_name: productId ? null : customName,
-            custom_description: productId ? null : item.custom_description || null,
-            quantity: Math.max(1, Number(item.quantity || 1) || 1),
-            unit_price: unitPrice,
-          };
-        })
-        .filter(Boolean);
-
-      if (!rows.length && serviceLabel) {
-        rows.push({
-          company_id: profile.company_id,
-          deal_id: dealId,
-          product_id: null,
-          custom_name: serviceLabel,
-          custom_description: null,
-          quantity: 1,
-          unit_price: Number.isFinite(value) ? value : 0,
-        });
-      }
-
-      if (!rows.length) return;
-      await (supabase as any).from("deal_products").insert(rows);
-    }
-
     const { data: created, error: createErr } = await (supabase as any)
       .from("deals")
       .insert(payloadBase)
@@ -1627,7 +1502,6 @@ function LeadsPage() {
         toast.error(createErr2.message || "No se pudo crear la oportunidad");
         return;
       }
-      if (created2?.id) await copyLeadProductsToDeal(String(created2.id));
       toast.success("Oportunidad creada");
       await logActivityEvent({
         companyId: profile.company_id,
@@ -1648,7 +1522,6 @@ function LeadsPage() {
       return;
     }
 
-    if (created?.id) await copyLeadProductsToDeal(String(created.id));
     toast.success("Oportunidad creada");
     await logActivityEvent({
       companyId: profile.company_id,
@@ -1794,61 +1667,6 @@ function LeadsPage() {
     }
   }
 
-  async function addDealProduct(deal: DealRow) {
-    if (!profile?.company_id) return;
-    if (!can("deals.edit")) {
-      toast.error("No tienes permiso para editar productos de la oportunidad.");
-      return;
-    }
-    const productId = dealProductDraft.product_id;
-    if (!productId) {
-      toast.error("Selecciona un producto.");
-      return;
-    }
-    if (dealProducts.some((item) => String(item.product_id) === productId)) {
-      toast.message("Ese producto ya está asociado.");
-      return;
-    }
-    const product = activeProducts.find((item) => String(item.id) === productId);
-    const quantity = Math.max(1, Number(dealProductDraft.quantity || 1) || 1);
-    const unitPrice =
-      Number(dealProductDraft.unit_price || product?.base_price || deal.value || 0) || 0;
-
-    const { error } = await (supabase as any).from("deal_products").insert({
-      company_id: profile.company_id,
-      deal_id: deal.id,
-      product_id: productId,
-      quantity,
-      unit_price: unitPrice,
-    });
-    if (error) {
-      toast.error(error.message || "No se pudo asociar el producto.");
-      return;
-    }
-    setDealProductDraft({ product_id: "", quantity: "1", unit_price: "" });
-    await refreshLeadDeals();
-    toast.success("Producto asociado.");
-  }
-
-  async function removeDealProduct(rowId: string) {
-    if (!profile?.company_id) return;
-    if (!can("deals.edit")) {
-      toast.error("No tienes permiso para editar productos de la oportunidad.");
-      return;
-    }
-    const { error } = await (supabase as any)
-      .from("deal_products")
-      .delete()
-      .eq("company_id", profile.company_id)
-      .eq("id", rowId);
-    if (error) {
-      toast.error(error.message || "No se pudo quitar el producto.");
-      return;
-    }
-    setDealProducts((current) => current.filter((item) => item.id !== rowId));
-    toast.success("Producto removido.");
-  }
-
   async function createProjectFromWonDeal(deal: DealRow) {
     if (!profile?.company_id || !profile?.id) return;
     if (!can("projects.create")) {
@@ -1859,12 +1677,23 @@ function LeadsPage() {
       toast.error("Primero marca la oportunidad como ganada.");
       return;
     }
-    const dealProduct = dealProducts[0];
-    const product = dealProduct
-      ? dealProductsByProductId[String(dealProduct.product_id)]
-      : activeProducts[0];
-    if (!product?.id) {
-      toast.error("Asocia un producto antes de crear el proyecto.");
+    let quotedProducts;
+    try {
+      quotedProducts = await acceptedOpportunityProducts(profile.company_id, deal.id);
+    } catch (error: any) {
+      toast.error(error?.message || "No se pudo consultar la cotización principal.");
+      return;
+    }
+    const productId = quotedProducts[0]?.product_id;
+    if (!productId) {
+      toast.error("La cotización aceptada y principal no tiene productos de catálogo.");
+      return;
+    }
+    const { data: product, error: productError } = await (supabase as any).from("products")
+      .select("id,name,currency")
+      .eq("company_id", profile.company_id).eq("id", productId).maybeSingle();
+    if (productError || !product?.id) {
+      toast.error("No se pudo cargar el producto de la cotización.");
       return;
     }
 
@@ -3304,91 +3133,8 @@ function LeadsPage() {
                         </CrmDetailLineButton>
                       </div>
 
-                      <div className="space-y-2 border-t border-slate-100 pt-3">
-                        <div className="text-xs font-extrabold uppercase tracking-[0.06em] text-slate-400">
-                          Productos
-                        </div>
-                        {dealProducts.length ? (
-                          <div className="divide-y divide-slate-100 border-y border-slate-100">
-                            {dealProducts.map((row) => {
-                              const product = row.product_id
-                                ? dealProductsByProductId[String(row.product_id)]
-                                : undefined;
-                              const productLabel = product?.name || row.custom_name || "Producto";
-                              return (
-                                <div
-                                  key={row.id}
-                                  className="flex min-w-0 items-center justify-between gap-3 py-2.5"
-                                >
-                                  <div className="min-w-0">
-                                    <div className="truncate text-sm font-normal text-slate-950">
-                                      {productLabel}
-                                    </div>
-                                    <div className="text-xs font-normal text-slate-500">
-                                      {Number(row.quantity || 1)} x{" "}
-                                      {formatCurrency(
-                                        row.unit_price || product?.base_price || 0,
-                                        product?.currency || currencySettings.baseCurrency,
-                                      )}
-                                    </div>
-                                  </div>
-                                  <Button
-                                    variant="ghost"
-                                    size="icon"
-                                    className="h-8 w-8 shrink-0 text-slate-400"
-                                    onClick={() => void removeDealProduct(row.id)}
-                                    disabled={!can("deals.edit")}
-                                    aria-label="Quitar producto"
-                                  >
-                                    <Trash2 className="h-3.5 w-3.5" />
-                                  </Button>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        ) : (
-                          <CrmDetailEmptyState>
-                            Esta oportunidad no tiene productos asociados.
-                          </CrmDetailEmptyState>
-                        )}
-
-                        <div className="grid grid-cols-[minmax(0,1fr)_76px] gap-2">
-                          <Select
-                            value={dealProductDraft.product_id}
-                            onValueChange={(value) =>
-                              setDealProductDraft((current) => ({
-                                ...current,
-                                product_id: value,
-                                unit_price:
-                                  activeProducts.find((item) => String(item.id) === value)
-                                    ?.base_price != null
-                                    ? String(
-                                        activeProducts.find((item) => String(item.id) === value)
-                                          ?.base_price,
-                                      )
-                                    : current.unit_price,
-                              }))
-                            }
-                            disabled={!can("deals.edit")}
-                          >
-                            <CrmDetailSelectTrigger className="text-[12px] text-slate-700">
-                              <SelectValue placeholder="Agregar producto" />
-                            </CrmDetailSelectTrigger>
-                            <SelectContent className="border-slate-200 bg-white shadow-none">
-                              {activeProducts.map((product) => (
-                                <SelectItem key={product.id} value={product.id}>
-                                  {product.name}
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                          <CrmDetailLineButton
-                            onClick={() => void addDealProduct(selectedDeal)}
-                            disabled={!can("deals.edit") || !dealProductDraft.product_id}
-                          >
-                            Añadir
-                          </CrmDetailLineButton>
-                        </div>
+                      <div className="border-t border-slate-100 pt-3">
+                        <OpportunityQuoteProducts companyId={profile?.company_id} dealId={selectedDeal.id} leadId={selectedDeal.lead_id} />
                       </div>
 
                       <CrmDetailLineButton

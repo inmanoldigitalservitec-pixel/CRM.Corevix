@@ -8,11 +8,13 @@ import {
   type UIEvent,
 } from "react";
 import { toast } from "sonner";
+import { useNavigate } from "@tanstack/react-router";
 import {
   Building2,
   CalendarClock,
   CircleDollarSign,
   CreditCard,
+  ExternalLink,
   FileText,
   Mail,
   MessageCircle,
@@ -27,11 +29,21 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { CrmDetailRow, CrmDetailSection } from "@/components/crm/crm-detail";
+import { CrmDetailLineButton } from "@/components/crm/crm-detail-layout";
 import { DetailSheet } from "@/components/crm/detail-sheet";
 import { EmailHtmlViewer } from "@/components/email/email-html-viewer";
 import { TaskDetailDialog } from "@/components/tasks/task-detail-dialog";
 import { InvoiceWorkspaceDialog } from "@/components/invoices/invoice-workspace-dialog";
+import { PaymentWorkspaceDialog } from "@/components/payments/payment-workspace-dialog";
+import {
+  ProposalWorkspaceDialog,
+  type ProposalWorkspaceClient,
+  type ProposalWorkspaceItem,
+  type ProposalWorkspaceProduct,
+  type ProposalWorkspaceProposal,
+} from "@/components/proposals/proposal-workspace-dialog";
 import type { InvoiceActivityEvent } from "@/components/invoices/invoice-activity";
+import { EstimateWorkspaceDialog } from "@/components/estimates/estimate-workspace-dialog";
 import type { InvoiceDetailItem } from "@/components/invoices/invoice-items-view";
 import { CalendarEventDetailDialog } from "@/components/calendar/calendar-event-detail-dialog";
 import { ProjectWorkspaceDialog } from "@/routes/projects";
@@ -44,6 +56,7 @@ import { getCalendarEventTone } from "@/lib/crm/calendar-items";
 import { isClosedTaskStatusValue } from "@/lib/crm/status";
 import { formatCurrencyAmount } from "@/lib/currency";
 import { loadPaymentNetBalance } from "@/lib/payments/payment-net-balance";
+import { getInvoiceState } from "@/lib/invoices/invoice-state";
 
 type GlobalDetailGroup =
   | "clients"
@@ -80,6 +93,21 @@ type GlobalTask = {
   related_client_id: string | null;
   created_at: string;
   company_id: string;
+};
+
+type GlobalTaskProfile = {
+  id: string;
+  user_id: string | null;
+  full_name: string | null;
+  email: string | null;
+  is_active?: boolean | null;
+};
+
+type GlobalProposalBundle = {
+  proposal: ProposalWorkspaceProposal;
+  client: ProposalWorkspaceClient | null;
+  product: ProposalWorkspaceProduct | null;
+  items: ProposalWorkspaceItem[];
 };
 
 type ProjectTask = GlobalTask & {
@@ -183,15 +211,7 @@ type GlobalWhatsappMessage = {
 };
 
 type GlobalRecordDetail = {
-  kind:
-    | "client"
-    | "lead"
-    | "proposal"
-    | "estimate"
-    | "payment"
-    | "credit_note"
-    | "expense"
-    | "subscription";
+  kind: "client" | "lead" | "estimate" | "payment" | "credit_note" | "expense" | "subscription";
   eyebrow: string;
   title: string;
   subtitle: string;
@@ -410,7 +430,6 @@ function buildCalendarItem(row: any): CalendarItem {
 function detailIcon(kind: GlobalRecordDetail["kind"]) {
   if (kind === "client") return <Building2 className="h-5 w-5" />;
   if (kind === "lead") return <Target className="h-5 w-5" />;
-  if (kind === "proposal") return <FileText className="h-5 w-5" />;
   if (kind === "payment") return <CreditCard className="h-5 w-5" />;
   if (kind === "credit_note") return <RefreshCw className="h-5 w-5" />;
   if (kind === "expense") return <Receipt className="h-5 w-5" />;
@@ -814,9 +833,16 @@ function GlobalWhatsappDetailDialog({
 
 export function GlobalDetailHost() {
   const { profile } = useAuth();
+  const navigate = useNavigate();
   const { settings: currencySettings } = useCompanyCurrencySettings();
   const [selection, setSelection] = useState<GlobalDetailEvent | null>(null);
+  const [paymentWorkspaceId, setPaymentWorkspaceId] = useState<string | null>(null);
+  const [estimateWorkspaceId, setEstimateWorkspaceId] = useState<string | null>(null);
   const [task, setTask] = useState<GlobalTask | null>(null);
+  const [proposalWorkspace, setProposalWorkspace] = useState<GlobalProposalBundle | null>(null);
+  const [taskProfiles, setTaskProfiles] = useState<GlobalTaskProfile[]>([]);
+  const [taskProfilesLoading, setTaskProfilesLoading] = useState(false);
+  const [taskProfilesError, setTaskProfilesError] = useState<string | null>(null);
   const [projectBundle, setProjectBundle] = useState<any | null>(null);
   const [ticket, setTicket] = useState<any | null>(null);
   const [ticketMessages, setTicketMessages] = useState<TicketMessage[]>([]);
@@ -828,6 +854,7 @@ export function GlobalDetailHost() {
   const [invoiceIssuerFields, setInvoiceIssuerFields] = useState<InvoiceDetailField[]>([]);
   const [invoiceClientFields, setInvoiceClientFields] = useState<InvoiceDetailField[]>([]);
   const [invoiceBalance, setInvoiceBalance] = useState<number | null>(null);
+  const [invoiceSettledAmount, setInvoiceSettledAmount] = useState<number | null>(null);
 
   const [calendarEvent, setCalendarEvent] = useState<CalendarItem | null>(null);
   const [recordDetail, setRecordDetail] = useState<GlobalRecordDetail | null>(null);
@@ -839,7 +866,13 @@ export function GlobalDetailHost() {
 
   const close = useCallback(() => {
     setSelection(null);
+    setPaymentWorkspaceId(null);
+    setEstimateWorkspaceId(null);
     setTask(null);
+    setProposalWorkspace(null);
+    setTaskProfiles([]);
+    setTaskProfilesLoading(false);
+    setTaskProfilesError(null);
     setProjectBundle(null);
     setTicket(null);
     setTicketMessages([]);
@@ -850,6 +883,7 @@ export function GlobalDetailHost() {
     setInvoiceIssuerFields([]);
     setInvoiceClientFields([]);
     setInvoiceBalance(null);
+    setInvoiceSettledAmount(null);
 
     setCalendarEvent(null);
     setRecordDetail(null);
@@ -860,13 +894,38 @@ export function GlobalDetailHost() {
   }, []);
 
   useEffect(() => {
+    let pendingEstimateOpen: number | null = null;
     const onOpen = (event: Event) => {
       const detail = (event as CustomEvent<GlobalDetailEvent>).detail;
       if (!detail?.group || !detail?.id) return;
+      if (pendingEstimateOpen !== null) {
+        window.clearTimeout(pendingEstimateOpen);
+        pendingEstimateOpen = null;
+      }
+      setProposalWorkspace(null);
+      setRecordDetail(null);
+      if (detail.group === "estimates") {
+        setSelection(null);
+        pendingEstimateOpen = window.setTimeout(() => {
+          setEstimateWorkspaceId(detail.id);
+          pendingEstimateOpen = null;
+        }, 0);
+        return;
+      }
+      setEstimateWorkspaceId(null);
+      if (detail.group === "payments") {
+        setSelection(null);
+        setPaymentWorkspaceId(detail.id);
+        return;
+      }
+      setPaymentWorkspaceId(null);
       setSelection(detail);
     };
     window.addEventListener("corevix:open-global-detail", onOpen);
-    return () => window.removeEventListener("corevix:open-global-detail", onOpen);
+    return () => {
+      if (pendingEstimateOpen !== null) window.clearTimeout(pendingEstimateOpen);
+      window.removeEventListener("corevix:open-global-detail", onOpen);
+    };
   }, []);
 
   useEffect(() => {
@@ -1096,14 +1155,21 @@ export function GlobalDetailHost() {
         }
 
         if (selection.group === "tasks") {
-          const { data, error } = await db
-            .from("tasks")
-            .select("*")
-            .eq("company_id", cid)
-            .eq("id", selection.id)
-            .single();
-          if (error) throw error;
-          if (!cancelled) setTask(data as GlobalTask);
+          setTaskProfilesLoading(true);
+          setTaskProfilesError(null);
+          const [taskResult, profilesResult] = await Promise.all([
+            db.from("tasks").select("*").eq("company_id", cid).eq("id", selection.id).single(),
+            db
+              .from("profiles")
+              .select("id,user_id,full_name,email,is_active")
+              .eq("company_id", cid),
+          ]);
+          if (taskResult.error) throw taskResult.error;
+          if (cancelled) return;
+          setTask(taskResult.data as GlobalTask);
+          setTaskProfiles(Array.isArray(profilesResult.data) ? profilesResult.data : []);
+          setTaskProfilesError(profilesResult.error?.message || null);
+          setTaskProfilesLoading(false);
           return;
         }
 
@@ -1266,6 +1332,12 @@ export function GlobalDetailHost() {
             );
             setInvoice(invoiceRow);
             setInvoiceBalance(computedInvoiceBalance);
+            setInvoiceSettledAmount(
+              balanceRes.error
+                ? null
+                : Number(balanceRow?.completed_payments || 0) +
+                    Number(balanceRow?.valid_credits || 0),
+            );
             setInvoiceIssuerFields(partyFields.issuerFields);
             setInvoiceClientFields(partyFields.clientFields);
             setInvoiceItems((itemsRes.data || []) as InvoiceDetailItem[]);
@@ -1275,153 +1347,51 @@ export function GlobalDetailHost() {
         }
 
         if (selection.group === "proposals") {
-          const [proposalRes, clientsRes, productsRes] = await Promise.all([
-            db.from("proposals").select("*").eq("company_id", cid).eq("id", selection.id).single(),
-            db.from("clients").select("id,company_name,contact_person,email").eq("company_id", cid),
-            db
-              .from("products")
-              .select("id,name,category,base_price,currency")
-              .eq("company_id", cid),
-          ]);
+          const proposalRes = await db
+            .from("proposals")
+            .select("*")
+            .eq("company_id", cid)
+            .eq("id", selection.id)
+            .single();
           if (proposalRes.error) throw proposalRes.error;
-          const proposal = proposalRes.data;
-          const client = (clientsRes.data || []).find(
-            (item: any) => item.id === proposal.client_id,
-          );
-          const product = (productsRes.data || []).find(
-            (item: any) => item.id === proposal.product_id,
-          );
-          const publicUrl =
-            proposal.public_token && typeof window !== "undefined"
-              ? `${window.location.origin}/proposal/public/${proposal.public_token}`
-              : null;
-          if (!cancelled) {
-            setRecordDetail({
-              kind: "proposal",
-              eyebrow: "Propuesta",
-              title: proposal.number
-                ? `${proposal.number} · ${proposal.title || "Propuesta"}`
-                : proposal.title || "Propuesta",
-              subtitle: client?.company_name || client?.contact_person || "Sin cliente vinculado",
-              status: proposal.status,
-              href: publicUrl || `/proposals?proposalId=${encodeURIComponent(proposal.id)}`,
-              primaryActionLabel: publicUrl ? "Ver propuesta pública" : "Abrir propuesta completa",
-              sections: [
-                {
-                  title: "Resumen",
-                  icon: <FileText className="h-3.5 w-3.5" />,
-                  rows: [
-                    { label: "Número", value: proposal.number || "—" },
-                    {
-                      label: "Cliente",
-                      value: client?.company_name || client?.contact_person || "—",
-                    },
-                    { label: "Producto", value: product?.name || "—" },
-                    { label: "Válida hasta", value: dateText(proposal.valid_until) },
-                  ],
-                },
-                {
-                  title: "Finanzas",
-                  icon: <CircleDollarSign className="h-3.5 w-3.5" />,
-                  rows: [
-                    {
-                      label: "Monto",
-                      value: money(
-                        proposal.amount_base ?? proposal.amount,
-                        proposal.base_currency || currencySettings.baseCurrency,
-                      ),
-                    },
-                    {
-                      label: "Moneda",
-                      value: proposal.base_currency || currencySettings.baseCurrency,
-                    },
-                    { label: "Enviada", value: dateText(proposal.sent_at) },
-                    { label: "Vista", value: dateText(proposal.viewed_at) },
-                  ],
-                },
-              ],
-              body: {
-                label: proposal.description ? "Descripción" : "Contenido",
-                value: proposal.description || proposal.content || proposal.notes,
-              },
-            });
-          }
-          return;
-        }
 
-        if (selection.group === "estimates") {
-          const [estimateRes, clientsRes, projectsRes, dealsRes] = await Promise.all([
-            db.from("estimates").select("*").eq("company_id", cid).eq("id", selection.id).single(),
-            db.from("clients").select("id,company_name,contact_person,email").eq("company_id", cid),
-            db.from("projects").select("id,name,status").eq("company_id", cid),
-            db.from("deals").select("id,name,stage,value").eq("company_id", cid),
+          const proposal = proposalRes.data;
+          const [clientRes, productRes, itemsRes] = await Promise.all([
+            proposal.client_id
+              ? db
+                  .from("clients")
+                  .select("company_name,contact_person,email,phone")
+                  .eq("company_id", cid)
+                  .eq("id", proposal.client_id)
+                  .maybeSingle()
+              : Promise.resolve({ data: null, error: null }),
+            proposal.product_id
+              ? db
+                  .from("products")
+                  .select("name,category")
+                  .eq("company_id", cid)
+                  .eq("id", proposal.product_id)
+                  .maybeSingle()
+              : Promise.resolve({ data: null, error: null }),
+            db
+              .from("proposal_items")
+              .select(
+                "id,item_name,description,quantity,unit_type,rate,tax_rate,tax_name,tax_amount,amount",
+              )
+              .eq("company_id", cid)
+              .eq("proposal_id", selection.id)
+              .order("sort_order", { ascending: true }),
           ]);
-          if (estimateRes.error) throw estimateRes.error;
-          const estimate = estimateRes.data;
-          const client = (clientsRes.data || []).find(
-            (item: any) => item.id === estimate.client_id,
-          );
-          const project = (projectsRes.data || []).find(
-            (item: any) => item.id === estimate.project_id,
-          );
-          const deal = (dealsRes.data || []).find((item: any) => item.id === estimate.deal_id);
-          if (!cancelled) {
-            setRecordDetail({
-              kind: "estimate",
-              eyebrow: "Cotización",
-              title: estimate.number
-                ? `#${estimate.number} · ${estimate.title || "Cotización"}`
-                : estimate.title || "Cotización",
-              subtitle: client?.company_name || client?.contact_person || "Sin cliente vinculado",
-              status: estimate.status,
-              href: `/estimates?estimateId=${encodeURIComponent(estimate.id)}`,
-              primaryActionLabel: "Abrir cotización completa",
-              sections: [
-                {
-                  title: "Resumen",
-                  icon: <FileText className="h-3.5 w-3.5" />,
-                  rows: [
-                    {
-                      label: "Cliente",
-                      value: client?.company_name || client?.contact_person || "—",
-                    },
-                    { label: "Proyecto", value: project?.name || "—" },
-                    { label: "Oportunidad", value: deal?.name || "—" },
-                    { label: "Vence", value: dateText(estimate.expiry_date) },
-                  ],
-                },
-                {
-                  title: "Finanzas",
-                  icon: <CircleDollarSign className="h-3.5 w-3.5" />,
-                  rows: [
-                    {
-                      label: "Subtotal",
-                      value: money(
-                        estimate.subtotal_base ?? estimate.subtotal,
-                        estimate.base_currency || currencySettings.baseCurrency,
-                      ),
-                    },
-                    {
-                      label: "Impuesto",
-                      value: money(
-                        estimate.tax_base ?? estimate.tax,
-                        estimate.base_currency || currencySettings.baseCurrency,
-                      ),
-                    },
-                    {
-                      label: "Total",
-                      value: money(
-                        estimate.total_base ?? estimate.total,
-                        estimate.base_currency || currencySettings.baseCurrency,
-                      ),
-                    },
-                    { label: "Emitida", value: dateText(estimate.date_issued) },
-                  ],
-                },
-              ],
-              body: { label: "Notas", value: estimate.notes },
-            });
-          }
+          if (clientRes.error) throw clientRes.error;
+          if (productRes.error) throw productRes.error;
+          if (itemsRes.error) throw itemsRes.error;
+          if (cancelled) return;
+          setProposalWorkspace({
+            proposal: proposal as ProposalWorkspaceProposal,
+            client: clientRes.data as ProposalWorkspaceClient | null,
+            product: productRes.data as ProposalWorkspaceProduct | null,
+            items: (itemsRes.data || []) as ProposalWorkspaceItem[],
+          });
           return;
         }
 
@@ -1802,6 +1772,7 @@ export function GlobalDetailHost() {
         }
       } catch (error) {
         if (!cancelled) {
+          setTaskProfilesLoading(false);
           toast.error(error instanceof Error ? error.message : "No se pudo abrir el detalle.");
           close();
         }
@@ -1868,11 +1839,22 @@ export function GlobalDetailHost() {
   };
 
   const invoiceCurrency = invoice?.currency || "USD";
+  const invoiceFinancialState = invoice
+    ? getInvoiceState(
+        invoice,
+        invoiceBalance === null
+          ? null
+          : {
+              outstandingBalance: invoiceBalance,
+              completedAmount: invoiceSettledAmount || 0,
+            },
+        new Date().toISOString().slice(0, 10),
+      )
+    : null;
   const invoiceSummaryFields = useMemo(
     () =>
       invoice
         ? [
-            { label: "Estado", value: invoice.status },
             { label: "Emisión", value: invoice.date_issued || "—" },
             { label: "Vence", value: invoice.due_date || "—" },
             { label: "Total", value: money(invoice.total, invoiceCurrency) },
@@ -1887,7 +1869,9 @@ export function GlobalDetailHost() {
         open={!!task}
         onOpenChange={(open) => !open && close()}
         task={task}
-        profiles={[]}
+        profiles={taskProfiles}
+        profilesLoading={taskProfilesLoading}
+        profilesError={taskProfilesError}
         canEdit
         onUpdateTask={updateTask}
         onComplete={() => task && updateTask(task.id, { status: "Completed" })}
@@ -1941,8 +1925,44 @@ export function GlobalDetailHost() {
         open={!!invoice}
         onOpenChange={(open) => !open && close()}
         invoice={invoice}
-        financialStatus={invoice?.status || "Draft"}
-        actions={null}
+        financialStatus={
+          invoiceFinancialState?.collectionStatus || invoiceFinancialState?.documentStatus || "Draft"
+        }
+        hasPartialPayment={invoiceFinancialState?.hasPartialPayment || false}
+        actions={
+          invoice ? (
+            <div className="flex flex-wrap items-center justify-end gap-1.5">
+              <CrmDetailLineButton
+                type="button"
+                className="h-8 gap-1.5 px-2 text-xs"
+                onClick={() => {
+                  const invoiceId = invoice.id;
+                  close();
+                  void navigate({ to: "/invoices", search: { invoiceId } });
+                }}
+              >
+                <FileText className="h-4 w-4" />
+                Abrir en Facturas
+              </CrmDetailLineButton>
+              {invoice.public_token ? (
+                <CrmDetailLineButton
+                  type="button"
+                  className="h-8 gap-1.5 px-2 text-xs"
+                  onClick={() =>
+                    window.open(
+                      `${window.location.origin}/invoice/public/${invoice.public_token}`,
+                      "_blank",
+                      "noopener,noreferrer",
+                    )
+                  }
+                >
+                  <ExternalLink className="h-4 w-4" />
+                  Ver factura pública
+                </CrmDetailLineButton>
+              ) : null}
+            </div>
+          ) : null
+        }
         summaryFields={invoiceSummaryFields}
         issuerFields={invoiceIssuerFields}
         clientFields={invoiceClientFields}
@@ -1964,6 +1984,68 @@ export function GlobalDetailHost() {
         canEditNotes={false}
         canManageReminders={false}
         canRegisterPayment={false}
+      />
+
+      <EstimateWorkspaceDialog
+        estimateId={estimateWorkspaceId}
+        open={!!estimateWorkspaceId}
+        onOpenChange={(open) => { if (!open) close(); }}
+        onChanged={() => window.dispatchEvent(new Event("corevix:estimates-changed"))}
+      />
+
+      <PaymentWorkspaceDialog
+        paymentId={paymentWorkspaceId}
+        open={!!paymentWorkspaceId}
+        onOpenChange={(open) => !open && close()}
+        onOpenInvoice={(invoiceId) => {
+          setPaymentWorkspaceId(null);
+          window.dispatchEvent(
+            new CustomEvent("corevix:open-global-detail", {
+              detail: { group: "invoices", id: invoiceId },
+            }),
+          );
+        }}
+      />
+
+      <ProposalWorkspaceDialog
+        open={!!proposalWorkspace}
+        onOpenChange={(open) => !open && close()}
+        proposal={proposalWorkspace?.proposal || null}
+        client={proposalWorkspace?.client || null}
+        product={proposalWorkspace?.product || null}
+        items={proposalWorkspace?.items || []}
+        canEdit={false}
+        onEdit={() => {}}
+        onDelete={() => {}}
+        onCopyPublicLink={() => {
+          const token = String(proposalWorkspace?.proposal.public_token || "").trim();
+          if (!token) {
+            toast.error("Esta propuesta no tiene enlace público.");
+            return;
+          }
+          void navigator.clipboard
+            .writeText(`${window.location.origin}/proposal/public/${token}`)
+            .then(() => toast.success("Enlace público copiado."))
+            .catch(() => toast.error("No se pudo copiar el enlace público."));
+        }}
+        onOpenPublicLink={() => {
+          const token = String(proposalWorkspace?.proposal.public_token || "").trim();
+          if (!token) {
+            toast.error("Esta propuesta no tiene enlace público.");
+            return;
+          }
+          window.open(
+            `${window.location.origin}/proposal/public/${token}`,
+            "_blank",
+            "noopener,noreferrer",
+          );
+        }}
+        onProposalPatch={(patch) =>
+          setProposalWorkspace((current) =>
+            current ? { ...current, proposal: { ...current.proposal, ...patch } } : current,
+          )
+        }
+        formatMoney={money}
       />
 
       <GlobalRecordDetailDialog detail={recordDetail} onClose={close} />

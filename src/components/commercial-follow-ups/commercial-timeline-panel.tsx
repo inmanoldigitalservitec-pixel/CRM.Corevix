@@ -59,10 +59,12 @@ export function CommercialTimelinePanel({
   entity,
   entityLabel,
   compact = false,
+  preview = false,
 }: {
   entity: CommercialEntityRef;
   entityLabel?: string;
   compact?: boolean;
+  preview?: boolean;
 }) {
   const { can } = usePermissions();
   const [items, setItems] = useState<CommercialTimelineItem[]>([]);
@@ -77,7 +79,10 @@ export function CommercialTimelinePanel({
       setLoading(true);
       setError("");
       try {
-        const data = await listTimelinePage(entity, { page: targetPage, pageSize: PAGE_SIZE });
+        const data = await listTimelinePage(entity, {
+          page: targetPage,
+          pageSize: preview ? 3 : PAGE_SIZE,
+        });
         setItems(data.items);
         setTotal(data.total);
         setPage(targetPage);
@@ -89,7 +94,7 @@ export function CommercialTimelinePanel({
         setLoading(false);
       }
     },
-    [entity],
+    [entity, preview],
   );
 
   useEffect(() => {
@@ -205,7 +210,7 @@ export function CommercialTimelinePanel({
           })}
         </ol>
       ) : null}
-      {!error && total > PAGE_SIZE ? (
+      {!preview && !error && total > PAGE_SIZE ? (
         <div className="flex items-center justify-between gap-2 text-xs text-slate-600">
           <span>
             {(page - 1) * PAGE_SIZE + 1}–{Math.min(page * PAGE_SIZE, total)} de {total}

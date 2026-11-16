@@ -11,17 +11,26 @@ import {
   Trophy,
   DollarSign,
   Eye,
+  ExternalLink,
   Info,
   Mail,
   MessageCircle,
+  MoreHorizontal,
   Phone,
   Plus,
   Trash2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { openCommercialFollowUp } from "@/components/commercial-follow-ups/global-commercial-follow-up-host";
 import { CommercialTimelinePanel } from "@/components/commercial-follow-ups/commercial-timeline-panel";
 import { openGlobalReminderCreate } from "@/components/calendar/global-reminder-create-host";
+import { TaskCreateDialog } from "@/components/tasks/task-detail-dialog";
 import { useCompanyCurrencySettings } from "@/hooks/use-company-currency";
 import { useIsMobile } from "@/hooks/use-mobile";
 import {
@@ -62,6 +71,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   CrmDetailActionGrid,
   CrmDetailLineButton,
@@ -72,6 +82,11 @@ import { toast } from "sonner";
 import { LoadingMetrics } from "@/components/crm/loading-state";
 import { EmptyState } from "@/components/crm/empty-state";
 import { PageHeader } from "@/components/crm/page-header";
+import { EstimateStatusActions } from "@/components/estimates/estimate-status-actions";
+import { ProposalDocumentDialog } from "@/components/proposals/proposal-document-dialog";
+import { OpportunityQuoteProducts } from "@/components/estimates/opportunity-quote-products";
+import { acceptedOpportunityProducts } from "@/lib/estimates/opportunity-products";
+import { estimateStatusActions } from "@/lib/estimates/status";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
 import { useRealtimeTable } from "@/hooks/use-realtime-table";
@@ -126,6 +141,21 @@ interface Deal {
   updated_at?: string;
 }
 
+type OpportunityEstimate = {
+  id: string;
+  deal_id: string;
+  number: number | null;
+  title: string;
+  status: string;
+  total: number | null;
+  total_base: number | null;
+  currency: string | null;
+  date_issued: string | null;
+  expiry_date: string | null;
+  public_token: string | null;
+  is_primary: boolean;
+};
+
 type ProductRow = {
   id: string;
   company_id: string;
@@ -134,17 +164,6 @@ type ProductRow = {
   base_price: number | null;
   currency: string | null;
   is_active: boolean | null;
-};
-
-type DealProductRow = {
-  id: string;
-  deal_id: string;
-  product_id: string | null;
-  custom_name?: string | null;
-  custom_description?: string | null;
-  quantity: number | null;
-  unit_price: number | null;
-  total_price: number | null;
 };
 
 type ProposalRow = {
@@ -213,6 +232,17 @@ type TaskRow = {
   assigned_to: string | null;
 };
 
+type DealReminderRow = {
+  id: string;
+  title: string;
+  description: string | null;
+  type: string;
+  status: string;
+  start_at: string;
+  end_at: string | null;
+  all_day: boolean;
+};
+
 function toNumber(value: unknown) {
   const n = typeof value === "number" ? value : Number(value);
   return Number.isFinite(n) ? n : 0;
@@ -229,14 +259,6 @@ function readDealBaseValue(deal: Deal, baseCurrency: CurrencyCode, usdToDopRate:
     rateSource: "manual",
     rateUpdatedAt: null,
   });
-}
-
-function moneyBase(deal: Deal, baseCurrency: CurrencyCode, usdToDopRate: number) {
-  return money(readDealBaseValue(deal, baseCurrency, usdToDopRate), baseCurrency);
-}
-
-function moneyDeal(deal: Deal) {
-  return money(deal.value, deal.currency || "USD");
 }
 
 function clamp(n: number, min: number, max: number) {
@@ -404,6 +426,35 @@ function formatDateLabel(input?: string | null) {
   return d.toLocaleDateString();
 }
 
+function formatDateTimeLabel(input?: string | null) {
+  if (!input) return "—";
+  const date = new Date(input);
+  return Number.isNaN(date.getTime()) ? input : date.toLocaleString();
+}
+
+function estimateStatusLabel(status: string) {
+  const labels: Record<string, string> = {
+    Draft: "Borrador",
+    Sent: "Enviada",
+    Accepted: "Aceptada",
+    Declined: "Rechazada",
+    Expired: "Expirada",
+    Converted: "Convertida",
+  };
+  return labels[status] || status;
+}
+
+function estimateStatusTone(status: string) {
+  if (status === "Accepted" || status === "Converted") {
+    return "bg-emerald-50 text-emerald-700";
+  }
+  if (status === "Declined" || status === "Expired") {
+    return "bg-rose-50 text-rose-700";
+  }
+  if (status === "Sent") return "bg-blue-50 text-blue-700";
+  return "bg-slate-100 text-slate-600";
+}
+
 function toIsoDateOnly(d: Date) {
   return d.toISOString().slice(0, 10);
 }
@@ -416,9 +467,65 @@ function PipelinePage() {
   const isMobile = useIsMobile();
   const [stages, setStages] = useState<DealStage[]>([]);
   const [deals, setDeals] = useState<Deal[]>([]);
+  const [opportunityEstimates, setOpportunityEstimates] = useState<OpportunityEstimate[]>([]);
+  const [invoiceByEstimateId, setInvoiceByEstimateId] = useState<Record<string, string>>({});
+  const [updatingEstimateStatusId, setUpdatingEstimateStatusId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [selectedDeal, setSelectedDeal] = useState<Deal | null>(null);
+  const [dealProposals, setDealProposals] = useState<
+    Array<{
+      id: string;
+      title: string;
+      status: string;
+      created_at: string;
+      client_id: string | null;
+    }>
+  >([]);
+  const [proposalDialogOpen, setProposalDialogOpen] = useState(false);
+  const [selectedProposalId, setSelectedProposalId] = useState<string | null>(null);
+  const [proposalRevision, setProposalRevision] = useState(0);
+  useEffect(() => {
+    if (!selectedDeal?.id || !profile?.company_id) {
+      setDealProposals([]);
+      return;
+    }
+    let active = true;
+    void (supabase as any)
+      .from("proposals")
+      .select("id,title,status,created_at,client_id")
+      .eq("company_id", profile.company_id)
+      .eq("deal_id", selectedDeal.id)
+      .order("created_at", { ascending: false })
+      .then(({ data }: any) => {
+        if (active) setDealProposals(data || []);
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedDeal?.id, profile?.company_id, proposalRevision]);
+  useEffect(() => {
+    if (!profile?.company_id || !opportunityEstimates.length) return;
+    let active = true;
+    const ids = opportunityEstimates.map((estimate) => estimate.id);
+    void (supabase as any)
+      .from("invoices")
+      .select("id,estimate_id")
+      .eq("company_id", profile.company_id)
+      .in("estimate_id", ids)
+      .then(({ data }: any) => {
+        if (active)
+          setInvoiceByEstimateId(
+            Object.fromEntries(
+              (data || []).map((invoice: any) => [invoice.estimate_id, invoice.id]),
+            ),
+          );
+      });
+    return () => {
+      active = false;
+    };
+  }, [profile?.company_id, opportunityEstimates]);
+  const [activeOpportunityTab, setActiveOpportunityTab] = useState("summary");
   const openedDealSearchRef = useRef<string | null>(null);
   const [editDeal, setEditDeal] = useState<Deal | null>(null);
   const [deleteDealId, setDeleteDealId] = useState<string | null>(null);
@@ -578,7 +685,7 @@ function PipelinePage() {
     }
   };
   const [dealProductsByProductId, setDealProductsByProductId] = useState<
-    Record<string, DealProductRow | undefined>
+    Record<string, { quantity: number | null } | undefined>
   >({});
   const [selectedProductId, setSelectedProductId] = useState<string | null>(null);
 
@@ -630,30 +737,17 @@ function PipelinePage() {
           setRelatedClientById(byId);
         }
       });
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+    };
   }, [deals, profile?.company_id]);
-  const [nextTaskByLeadId, setNextTaskByLeadId] = useState<Record<string, TaskRow | undefined>>({});
-  const [relatedLoadedDealId, setRelatedLoadedDealId] = useState<string | null>(null);
-
-  const [activeProducts, setActiveProducts] = useState<ProductRow[]>([]);
-  const [activeProductsLoading, setActiveProductsLoading] = useState(false);
-  const [dealProducts, setDealProducts] = useState<DealProductRow[]>([]);
-  const [dealProductsLoading, setDealProductsLoading] = useState(false);
-  const [dealProductsProductById, setDealProductsProductById] = useState<
-    Record<string, ProductRow | undefined>
+  const [nextTaskByDealId, setNextTaskByDealId] = useState<Record<string, TaskRow | undefined>>({});
+  const [tasksByDealId, setTasksByDealId] = useState<Record<string, TaskRow[] | undefined>>({});
+  const [remindersByDealId, setRemindersByDealId] = useState<
+    Record<string, DealReminderRow[] | undefined>
   >({});
-
-  const [addDealProductValues, setAddDealProductValues] = useState<{
-    product_id: string;
-    quantity: string;
-    unit_price: string;
-  }>({
-    product_id: "",
-    quantity: "1",
-    unit_price: "",
-  });
-  const [addingDealProduct, setAddingDealProduct] = useState(false);
-  const [removingDealProductId, setRemovingDealProductId] = useState<string | null>(null);
+  const [relatedLoadedDealId, setRelatedLoadedDealId] = useState<string | null>(null);
+  const [taskCreateOpen, setTaskCreateOpen] = useState(false);
 
   useEffect(() => {
     const dealId = routeSearch.dealId;
@@ -682,7 +776,9 @@ function PipelinePage() {
           setSelectedDeal(data);
         }
       });
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+    };
   }, [routeSearch.dealId, profile?.company_id, deals]);
 
   useEffect(() => {
@@ -735,15 +831,21 @@ function PipelinePage() {
     setSelectedDeal(null);
   };
 
+  useEffect(() => {
+    setActiveOpportunityTab("summary");
+  }, [selectedDeal?.id]);
+
   const selectedLead = selectedDeal?.lead_id
     ? relatedLeadById[String(selectedDeal.lead_id)]
     : undefined;
   const selectedClient = selectedDeal?.client_id
     ? relatedClientById[String(selectedDeal.client_id)]
     : undefined;
-  const selectedNextTask = selectedDeal?.lead_id
-    ? nextTaskByLeadId[String(selectedDeal.lead_id)]
-    : undefined;
+  const selectedNextTask = selectedDeal ? nextTaskByDealId[String(selectedDeal.id)] : undefined;
+  const selectedDealTasks = selectedDeal ? tasksByDealId[String(selectedDeal.id)] || [] : [];
+  const selectedDealReminders = selectedDeal
+    ? remindersByDealId[String(selectedDeal.id)] || []
+    : [];
   const selectedSourceLead = useMemo(
     () =>
       newDeal.source_type === "lead" && newDeal.lead_id
@@ -764,7 +866,6 @@ function PipelinePage() {
 
   const dealRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const autoSuggestedDealNameRef = useRef<string | null>(null);
-  const selectedProductNameRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!selectedDeal?.id) return;
@@ -772,95 +873,6 @@ function PipelinePage() {
     if (!freshDeal || freshDeal === selectedDeal) return;
     setSelectedDeal(freshDeal);
   }, [deals, selectedDeal]);
-
-  const loadActiveProducts = useCallback(async () => {
-    if (!profile?.company_id) {
-      setActiveProducts([]);
-      setActiveProductsLoading(false);
-      return;
-    }
-    setActiveProductsLoading(true);
-    try {
-      const { data, error } = await db
-        .from("products")
-        .select("id,company_id,name,category,base_price,currency,is_active")
-        .eq("company_id", profile.company_id)
-        .eq("is_active", true)
-        .order("name", { ascending: true })
-        .limit(2000);
-      if (error) {
-        setActiveProducts([]);
-        return;
-      }
-      setActiveProducts((data || []) as ProductRow[]);
-    } finally {
-      setActiveProductsLoading(false);
-    }
-  }, [db, profile?.company_id]);
-
-  const loadDealProducts = useCallback(async () => {
-    if (!profile?.company_id || !selectedDeal?.id) {
-      setDealProducts([]);
-      setDealProductsProductById({});
-      setDealProductsLoading(false);
-      return;
-    }
-    setDealProductsLoading(true);
-    try {
-    const { data: rows, error } = await db
-      .from("deal_products")
-      .select("id,deal_id,product_id,custom_name,custom_description,quantity,unit_price,total_price")
-        .eq("company_id", profile.company_id)
-        .eq("deal_id", selectedDeal.id)
-        .order("created_at", { ascending: true });
-      if (error) {
-        setDealProducts([]);
-        setDealProductsProductById({});
-        return;
-      }
-      const list = (rows || []) as DealProductRow[];
-      setDealProducts(list);
-
-      const ids = Array.from(
-        new Set(list.map((r) => (r.product_id ? String(r.product_id) : "")).filter(Boolean)),
-      );
-      if (!ids.length) {
-        setDealProductsProductById({});
-        return;
-      }
-
-      // Use already-loaded active products first; fetch missing ids to be safe.
-      const fromActive: Record<string, ProductRow | undefined> = {};
-      const activeById = new Map(activeProducts.map((p) => [String(p.id), p]));
-      const missing: string[] = [];
-      for (const id of ids) {
-        const hit = activeById.get(id);
-        fromActive[id] = hit;
-        if (!hit) missing.push(id);
-      }
-      if (!missing.length) {
-        setDealProductsProductById(fromActive);
-        return;
-      }
-
-      const { data: extra, error: extraErr } = await db
-        .from("products")
-        .select("id,company_id,name,category,base_price,currency,is_active")
-        .eq("company_id", profile.company_id)
-        .in("id", missing)
-        .limit(2000);
-      if (extraErr) {
-        setDealProductsProductById(fromActive);
-        return;
-      }
-      for (const p of (extra || []) as ProductRow[]) {
-        fromActive[String(p.id)] = p;
-      }
-      setDealProductsProductById(fromActive);
-    } finally {
-      setDealProductsLoading(false);
-    }
-  }, [activeProducts, db, profile?.company_id, selectedDeal?.id]);
 
   // If React re-renders during a drag (we update order on dragover), the DOM node can be replaced and
   // the native `dragend` event might not fire on the original element. This global fallback ensures
@@ -873,14 +885,6 @@ function PipelinePage() {
     window.addEventListener("dragend", onEnd);
     return () => window.removeEventListener("dragend", onEnd);
   }, []);
-
-  useEffect(() => {
-    void loadActiveProducts();
-  }, [loadActiveProducts]);
-
-  useEffect(() => {
-    void loadDealProducts();
-  }, [loadDealProducts]);
 
   const pipelineStages = useMemo(
     () => stages.filter((s) => !isWonStageName(s.name) && !isLostStageName(s.name)),
@@ -951,14 +955,6 @@ function PipelinePage() {
     return isDealAssignedToCurrentUser(deal.assigned_to);
   }
 
-  function canManageDealProducts(deal: Deal) {
-    const isAdminLike =
-      roles?.some((r) => ["super_admin", "admin", "manager"].includes(r)) ?? false;
-    if (isAdminLike) return true;
-    if (isAssignedScopeUser) return isDealAssignedToCurrentUser(deal.assigned_to);
-    return false;
-  }
-
   function findWonStageName() {
     const preferred = ["Won", "Closed Won", "Ganado", "Cerrado ganado", "Cerrado Ganado"];
     for (const name of preferred) {
@@ -996,70 +992,15 @@ function PipelinePage() {
   }
 
   async function loadProductCandidatesForDeal(deal: Deal) {
-    if (!profile?.company_id)
-      return { products: [] as ProductRow[], dealProducts: [] as DealProductRow[] };
-    const cid = profile.company_id;
-
-    const { data: dealProducts, error: dpErr } = await db
-      .from("deal_products")
-      .select("id,deal_id,product_id,custom_name,custom_description,quantity,unit_price,total_price")
-      .eq("company_id", cid)
-      .eq("deal_id", deal.id)
-      .order("created_at", { ascending: false });
-    if (dpErr) throw new Error(dpErr.message || "No se pudieron cargar los productos del deal");
-
-    const idsFromDealProducts = Array.isArray(dealProducts)
-      ? dealProducts.map((r: any) => (r.product_id ? String(r.product_id) : ""))
-      : [];
-
-    let candidateIds = idsFromDealProducts;
-
-    if (!candidateIds.length) {
-      const { data: proposals, error: pErr } = await db
-        .from("proposals")
-        .select("id,deal_id,lead_id,product_id,created_at")
-        .eq("company_id", cid)
-        .eq("deal_id", deal.id)
-        .not("product_id", "is", null)
-        .order("created_at", { ascending: false })
-        .limit(10);
-      if (pErr) throw new Error(pErr.message || "No se pudieron cargar propuestas del deal");
-      candidateIds = Array.isArray(proposals)
-        ? proposals.map((r: any) => String(r.product_id))
-        : [];
-    }
-
-    if (!candidateIds.length && deal.lead_id) {
-      const { data: proposals, error: pErr } = await db
-        .from("proposals")
-        .select("id,deal_id,lead_id,product_id,created_at")
-        .eq("company_id", cid)
-        .eq("lead_id", deal.lead_id)
-        .not("product_id", "is", null)
-        .order("created_at", { ascending: false })
-        .limit(10);
-      if (pErr) throw new Error(pErr.message || "No se pudieron cargar propuestas del lead");
-      candidateIds = Array.isArray(proposals)
-        ? proposals.map((r: any) => String(r.product_id))
-        : [];
-    }
-
-    const uniqueCandidateIds = Array.from(new Set(candidateIds.filter(Boolean)));
-    if (!uniqueCandidateIds.length)
-      return { products: [], dealProducts: (dealProducts || []) as DealProductRow[] };
-
-    const { data: products, error: prodErr } = await db
-      .from("products")
+    if (!profile?.company_id) return { products: [] as ProductRow[], quotedProducts: [] as Array<{ product_id: string; quantity: number | null }> };
+    const quotedProducts = await acceptedOpportunityProducts(profile.company_id, deal.id);
+    const ids = [...new Set(quotedProducts.map((item) => item.product_id))];
+    if (!ids.length) return { products: [] as ProductRow[], quotedProducts };
+    const { data, error } = await db.from("products")
       .select("id,company_id,name,category,base_price,currency,is_active")
-      .eq("company_id", cid)
-      .in("id", uniqueCandidateIds)
-      .order("name", { ascending: true });
-    if (prodErr) throw new Error(prodErr.message || "No se pudieron cargar productos");
-
-    return {
-      products: (products || []) as ProductRow[],
-      dealProducts: (dealProducts || []) as DealProductRow[],
-    };
+      .eq("company_id", profile.company_id).in("id", ids).order("name", { ascending: true });
+    if (error) throw error;
+    return { products: (data || []) as ProductRow[], quotedProducts };
   }
 
   async function openCreateProjectPromptForDeal(deal: Deal) {
@@ -1072,15 +1013,15 @@ function PipelinePage() {
 
     try {
       const lead = deal.lead_id ? relatedLeadById[String(deal.lead_id)] || null : null;
-      const { products, dealProducts } = await loadProductCandidatesForDeal(deal);
+      const { products, quotedProducts } = await loadProductCandidatesForDeal(deal);
       setProductCandidates(products);
-      const map: Record<string, DealProductRow | undefined> = {};
-      for (const dp of dealProducts) map[String(dp.product_id)] = dp;
+      const map: Record<string, { quantity: number | null } | undefined> = {};
+      for (const item of quotedProducts) map[item.product_id] = item;
       setDealProductsByProductId(map);
 
       if (!products.length) {
         toast.message(
-          "Esta oportunidad no tiene producto asociado. Asocia un producto para crear un proyecto automáticamente.",
+          "La cotización aceptada y principal no tiene productos de catálogo para crear el proyecto.",
         );
         return;
       }
@@ -1170,137 +1111,95 @@ function PipelinePage() {
     }
   }
 
-  async function handleAddDealProduct(deal: Deal) {
-    if (!profile?.company_id) return;
-    if (!canManageDealProducts(deal)) {
-      toast.error("No tienes permiso para asociar productos a esta oportunidad");
+  async function updateOpportunityEstimateStatus(
+    estimate: OpportunityEstimate,
+    nextStatus: string,
+  ) {
+    if (!profile?.company_id || !selectedDeal || !nextStatus || estimate.status === nextStatus)
       return;
-    }
-    const productId = String(addDealProductValues.product_id || "").trim();
-    if (!productId) {
-      toast.error("Selecciona un producto");
+    if (!estimateStatusActions(estimate.status).some((action) => action.status === nextStatus))
       return;
-    }
-    const existing = dealProducts.find((r) => String(r.product_id) === productId);
-    if (existing) {
-      toast.message("Este producto ya está asociado a la oportunidad.");
+    if (!can("estimates.edit")) {
+      toast.error("No tienes permiso para cambiar el estado de las cotizaciones.");
       return;
     }
 
-    const qty = Math.max(1, Math.round(Number(addDealProductValues.quantity || 1)));
-    const product =
-      activeProducts.find((p) => String(p.id) === productId) ||
-      dealProductsProductById[productId] ||
-      null;
-    const suggestedUnit = product?.base_price ?? deal.value ?? 0;
-    const unitPriceRaw = addDealProductValues.unit_price.trim();
-    const unitPrice = unitPriceRaw ? Number(unitPriceRaw) : Number(suggestedUnit || 0);
-
-    setAddingDealProduct(true);
-    try {
-      const { error } = await db.from("deal_products").insert({
-        company_id: profile.company_id,
-        deal_id: deal.id,
-        product_id: productId,
-        quantity: qty,
-        unit_price: Number.isFinite(unitPrice) ? unitPrice : 0,
-      });
-      if (error) {
-        const msg = String(error.message || "");
-        if (msg.toLowerCase().includes("duplicate") || msg.includes("23505")) {
-          toast.message("Este producto ya está asociado a la oportunidad.");
-          return;
-        }
-        toast.error(error.message || "No se pudo asociar el producto");
-        return;
-      }
-      toast.success("Producto asociado a la oportunidad");
-      const insertedProduct =
-        activeProducts.find((p) => String(p.id) === productId) ||
-        (product ? (product as ProductRow) : null);
-      if (insertedProduct) {
-        setDealProductsProductById((prev) => ({ ...prev, [productId]: insertedProduct }));
-      }
-      setAddDealProductValues({ product_id: "", quantity: "1", unit_price: "" });
-      // refresh
-      setSelectedDeal((prev) => (prev ? { ...prev } : prev));
-      // reload list by re-triggering effect using selectedDeal.id (same). Fetch manually:
-      const { data: rows } = await db
-        .from("deal_products")
-        .select("id,deal_id,product_id,custom_name,custom_description,quantity,unit_price,total_price")
-        .eq("company_id", profile.company_id)
-        .eq("deal_id", deal.id)
-        .order("created_at", { ascending: true });
-      setDealProducts((rows || []) as DealProductRow[]);
-    } finally {
-      setAddingDealProduct(false);
-    }
-  }
-
-  async function handleRemoveDealProduct(deal: Deal, rowId: string) {
-    if (!profile?.company_id) return;
-    if (!canManageDealProducts(deal)) {
-      toast.error("No tienes permiso para quitar productos de esta oportunidad");
-      return;
-    }
-    setRemovingDealProductId(rowId);
+    setUpdatingEstimateStatusId(estimate.id);
     try {
       const { error } = await db
-        .from("deal_products")
-        .delete()
+        .from("estimates")
+        .update({ status: nextStatus })
         .eq("company_id", profile.company_id)
-        .eq("id", rowId);
-      if (error) {
-        toast.error(error.message || "No se pudo quitar el producto");
-        return;
-      }
-      setDealProducts((prev) => prev.filter((r) => String(r.id) !== String(rowId)));
-      toast.success("Producto removido");
+        .eq("id", estimate.id);
+      if (error) throw error;
+
+      const { data, error: refreshError } = await db
+        .from("estimates")
+        .select(
+          "id,deal_id,number,title,status,total,total_base,currency,date_issued,expiry_date,public_token,is_primary",
+        )
+        .eq("company_id", profile.company_id)
+        .eq("deal_id", selectedDeal.id);
+      if (refreshError) throw refreshError;
+
+      setOpportunityEstimates((current) => [
+        ...current.filter((item) => item.deal_id !== selectedDeal.id),
+        ...((data || []) as OpportunityEstimate[]),
+      ]);
+      toast.success("Estado de la cotización actualizado.");
+    } catch (error: any) {
+      toast.error(error?.message || "No se pudo actualizar el estado de la cotización.");
     } finally {
-      setRemovingDealProductId(null);
+      setUpdatingEstimateStatusId(null);
     }
   }
 
-  async function handleUpdateDealProduct(
-    deal: Deal,
-    row: DealProductRow,
-    patch: Partial<Pick<DealProductRow, "quantity" | "unit_price">>,
-  ) {
-    if (!profile?.company_id) return;
-    if (!canManageDealProducts(deal)) {
-      toast.error("No tienes permiso para editar productos de esta oportunidad");
-      return;
-    }
-    const quantity =
-      patch.quantity == null ? row.quantity || 1 : Math.max(1, Math.round(Number(patch.quantity) || 1));
-    const unitPrice =
-      patch.unit_price == null ? row.unit_price || 0 : Math.max(0, Number(patch.unit_price) || 0);
-    const { error } = await db
-      .from("deal_products")
-      .update({
-        quantity,
-        unit_price: unitPrice,
-      })
-      .eq("company_id", profile.company_id)
-      .eq("id", row.id);
+  async function convertOpportunityEstimate(estimate: OpportunityEstimate) {
+    if (estimate.status !== "Accepted" || (estimate.deal_id && !estimate.is_primary)) return;
+    const { data, error } = await db.rpc("convert_estimate_to_invoice", {
+      p_estimate_id: estimate.id,
+    });
     if (error) {
-      toast.error(error.message || "No se pudo actualizar el producto");
+      toast.error(error.message);
       return;
     }
-    setDealProducts((current) =>
-      current.map((item) =>
-        item.id === row.id
-          ? { ...item, quantity, unit_price: unitPrice, total_price: quantity * unitPrice }
-          : item,
-      ),
+    const result = Array.isArray(data) ? data[0] : data;
+    if (result?.invoice_id)
+      setInvoiceByEstimateId((current) => ({ ...current, [estimate.id]: result.invoice_id }));
+    setOpportunityEstimates((current) =>
+      current.map((item) => (item.id === estimate.id ? { ...item, status: "Converted" } : item)),
     );
-    toast.success("Producto actualizado");
+    toast.success(
+      result?.created
+        ? "Cotización convertida en factura."
+        : "Ya existe una factura para esta cotización.",
+    );
+  }
+
+  async function viewOpportunityEstimateInvoice(estimate: OpportunityEstimate) {
+    let invoiceId = invoiceByEstimateId[estimate.id];
+    if (!invoiceId && profile?.company_id) {
+      const { data } = await db
+        .from("invoices")
+        .select("id")
+        .eq("company_id", profile.company_id)
+        .eq("estimate_id", estimate.id)
+        .limit(1)
+        .maybeSingle();
+      invoiceId = data?.id;
+    }
+    if (!invoiceId) {
+      toast.error("Esta cotización no tiene una factura vinculada.");
+      return;
+    }
+    window.location.href = `/invoices?invoiceId=${encodeURIComponent(invoiceId)}`;
   }
 
   const loadPipelineData = useCallback(async () => {
     if (!profile?.company_id) {
       setStages([]);
       setDeals([]);
+      setOpportunityEstimates([]);
       setDealIdsByStage({});
       setLoading(false);
       return;
@@ -1308,26 +1207,36 @@ function PipelinePage() {
 
     setLoading(true);
     const cid = profile.company_id;
-    const [{ data: s, error: sErr }, { data: d, error: dErr }] = await Promise.all([
-      db
-        .from("deal_stages")
-        .select("id,company_id,name,display_order,color,created_at,updated_at")
-        .eq("company_id", cid)
-        .order("display_order"),
-      db
-        .from("deals")
-        .select(
-          "id,company_id,name,value,currency,base_currency,exchange_rate,exchange_rate_source,exchange_rate_updated_at,value_base,probability,expected_close,stage,lead_id,client_id,assigned_to,notes,created_at,updated_at",
-        )
-        .eq("company_id", cid)
-        .order("created_at", { ascending: false }),
-    ]);
+    const [{ data: s, error: sErr }, { data: d, error: dErr }, { data: quotes, error: qErr }] =
+      await Promise.all([
+        db
+          .from("deal_stages")
+          .select("id,company_id,name,display_order,color,created_at,updated_at")
+          .eq("company_id", cid)
+          .order("display_order"),
+        db
+          .from("deals")
+          .select(
+            "id,company_id,name,value,currency,base_currency,exchange_rate,exchange_rate_source,exchange_rate_updated_at,value_base,probability,expected_close,stage,lead_id,client_id,assigned_to,notes,created_at,updated_at",
+          )
+          .eq("company_id", cid)
+          .order("created_at", { ascending: false }),
+        db
+          .from("estimates")
+          .select(
+            "id,deal_id,number,title,status,total,total_base,currency,date_issued,expiry_date,public_token,is_primary",
+          )
+          .eq("company_id", cid)
+          .not("deal_id", "is", null),
+      ]);
     if (sErr) toast.error(sErr.message);
     if (dErr) toast.error(dErr.message);
+    if (qErr) toast.error(qErr.message);
     const nextStages = (s || []) as DealStage[];
     const nextDeals = (d || []) as Deal[];
     setStages(nextStages);
     setDeals(nextDeals);
+    setOpportunityEstimates((quotes || []) as OpportunityEstimate[]);
 
     const byStage: Record<string, string[]> = {};
     for (const stage of nextStages.filter(
@@ -1435,20 +1344,11 @@ function PipelinePage() {
   });
 
   useRealtimeTable({
-    table: "products",
+    table: "estimates",
     companyId: profile?.company_id || null,
     enabled: Boolean(profile?.company_id),
     onChange: () => {
-      void loadActiveProducts();
-    },
-  });
-
-  useRealtimeTable({
-    table: "deal_products",
-    companyId: profile?.company_id || null,
-    enabled: Boolean(profile?.company_id),
-    onChange: () => {
-      void loadDealProducts();
+      void loadPipelineData();
     },
   });
 
@@ -1467,6 +1367,12 @@ function PipelinePage() {
     }
     return m;
   }, [team]);
+
+  const selectedResponsible = selectedDeal?.assigned_to
+    ? teamByProfileId.get(String(selectedDeal.assigned_to))?.full_name ||
+      teamByUserId.get(String(selectedDeal.assigned_to))?.full_name ||
+      "Asignado"
+    : "Sin asignar";
 
   const resolveAssigneeUserId = useCallback(
     (assignedTo?: string | null) => {
@@ -1495,25 +1401,24 @@ function PipelinePage() {
     const dealId = String(selectedDeal.id);
     const leadId = selectedDeal.lead_id ? String(selectedDeal.lead_id) : null;
     const clientId = selectedDeal.client_id ? String(selectedDeal.client_id) : null;
-    if (!leadId && !clientId) {
-      setRelatedLoadedDealId(dealId);
-      return;
-    }
     try {
-      const tasksPromise = leadId
-        ? (supabase as any)
-            .from("tasks")
-            .select("id,title,due_date,priority,status,assigned_to")
-            .eq("company_id", profile.company_id)
-            .eq("related_lead_id", leadId)
-            .in("status", ["To Do", "In Progress", "Waiting"])
-            .order("due_date", { ascending: true, nullsFirst: false })
-            .order("created_at", { ascending: false })
-            .limit(1)
-            .maybeSingle()
-        : Promise.resolve({ data: null, error: null });
+      const tasksPromise = (supabase as any)
+        .from("tasks")
+        .select("id,title,due_date,priority,status,assigned_to")
+        .eq("company_id", profile.company_id)
+        .eq("related_deal_id", dealId)
+        .order("due_date", { ascending: true, nullsFirst: false })
+        .order("created_at", { ascending: false })
+        .limit(50);
+      const remindersPromise = (supabase as any)
+        .from("calendar_events")
+        .select("id,title,description,type,status,start_at,end_at,all_day")
+        .eq("company_id", profile.company_id)
+        .eq("related_deal_id", dealId)
+        .order("start_at", { ascending: true })
+        .limit(50);
 
-      const [leadRes, clientRes, taskRes] = await Promise.all([
+      const [leadRes, clientRes, taskRes, reminderRes] = await Promise.all([
         leadId
           ? (supabase as any)
               .from("leads")
@@ -1533,6 +1438,7 @@ function PipelinePage() {
               .maybeSingle()
           : Promise.resolve({ data: null, error: null }),
         tasksPromise,
+        remindersPromise,
       ]);
 
       if (!leadRes.error && leadRes.data && leadId) {
@@ -1541,11 +1447,20 @@ function PipelinePage() {
       if (!clientRes.error && clientRes.data && clientId) {
         setRelatedClientById((prev) => ({ ...prev, [clientId]: clientRes.data as ClientRow }));
       }
-      if (!taskRes.error && taskRes.data && leadId) {
-        setNextTaskByLeadId((prev) => ({ ...prev, [leadId]: taskRes.data as TaskRow }));
-      } else if (leadId) {
-        setNextTaskByLeadId((prev) => ({ ...prev, [leadId]: undefined }));
-      }
+      const taskRows =
+        !taskRes.error && Array.isArray(taskRes.data) ? (taskRes.data as TaskRow[]) : [];
+      const openTask = taskRows.find((task) =>
+        ["To Do", "In Progress", "Waiting"].includes(task.status),
+      );
+      setTasksByDealId((prev) => ({ ...prev, [dealId]: taskRows }));
+      setNextTaskByDealId((prev) => ({ ...prev, [dealId]: openTask }));
+      setRemindersByDealId((prev) => ({
+        ...prev,
+        [dealId]:
+          !reminderRes.error && Array.isArray(reminderRes.data)
+            ? (reminderRes.data as DealReminderRow[])
+            : [],
+      }));
     } finally {
       setRelatedLoadedDealId(dealId);
     }
@@ -1563,6 +1478,26 @@ function PipelinePage() {
       void loadRelated();
     },
   });
+
+  useRealtimeTable({
+    table: "calendar_events",
+    companyId: profile?.company_id || null,
+    enabled: Boolean(profile?.company_id),
+    onChange: () => {
+      void loadRelated();
+    },
+  });
+
+  useEffect(() => {
+    const onReminderCreated = (event: Event) => {
+      const detail = (event as CustomEvent<{ event?: { related_deal_id?: string | null } }>).detail;
+      if (String(detail?.event?.related_deal_id || "") === String(selectedDeal?.id || "")) {
+        void loadRelated();
+      }
+    };
+    window.addEventListener("corevix:reminder-created", onReminderCreated);
+    return () => window.removeEventListener("corevix:reminder-created", onReminderCreated);
+  }, [loadRelated, selectedDeal?.id]);
 
   useRealtimeTable({
     table: "leads",
@@ -1588,32 +1523,73 @@ function PipelinePage() {
     return m;
   }, [deals]);
 
+  const primaryEstimateByDealId = useMemo(
+    () =>
+      new Map(
+        opportunityEstimates
+          .filter((estimate) => estimate.is_primary)
+          .map((estimate) => [estimate.deal_id, estimate]),
+      ),
+    [opportunityEstimates],
+  );
+  const estimatesByDealId = useMemo(() => {
+    const grouped = new Map<string, OpportunityEstimate[]>();
+    for (const estimate of opportunityEstimates) {
+      const rows = grouped.get(estimate.deal_id) || [];
+      rows.push(estimate);
+      grouped.set(estimate.deal_id, rows);
+    }
+    for (const rows of grouped.values()) {
+      rows.sort((a, b) => {
+        if (a.is_primary !== b.is_primary) return a.is_primary ? -1 : 1;
+        return (b.date_issued || "").localeCompare(a.date_issued || "");
+      });
+    }
+    return grouped;
+  }, [opportunityEstimates]);
+  const effectiveDealAmount = useCallback(
+    (deal: Deal) => primaryEstimateByDealId.get(deal.id)?.total ?? deal.value,
+    [primaryEstimateByDealId],
+  );
+  const effectiveDealCurrency = useCallback(
+    (deal: Deal) => primaryEstimateByDealId.get(deal.id)?.currency || deal.currency || "USD",
+    [primaryEstimateByDealId],
+  );
+  const readEffectiveDealBaseValue = useCallback(
+    (deal: Deal) => {
+      const estimate = primaryEstimateByDealId.get(deal.id);
+      if (estimate?.total_base != null) return toNumber(estimate.total_base);
+      return readDealBaseValue(
+        { ...deal, value: effectiveDealAmount(deal), currency: effectiveDealCurrency(deal) },
+        currencySettings.baseCurrency,
+        currencySettings.usdToDopRate,
+      );
+    },
+    [
+      currencySettings.baseCurrency,
+      currencySettings.usdToDopRate,
+      effectiveDealAmount,
+      effectiveDealCurrency,
+      primaryEstimateByDealId,
+    ],
+  );
+  const formatEffectiveDealMoney = useCallback(
+    (deal: Deal) => money(effectiveDealAmount(deal), effectiveDealCurrency(deal)),
+    [effectiveDealAmount, effectiveDealCurrency],
+  );
+
   const pipelineTotal = useMemo(() => {
     return deals
       .filter((d) => !wonStageNames.has(d.stage) && !lostStageNames.has(d.stage))
-      .reduce(
-        (s, d) =>
-          s + readDealBaseValue(d, currencySettings.baseCurrency, currencySettings.usdToDopRate),
-        0,
-      );
-  }, [
-    currencySettings.baseCurrency,
-    currencySettings.usdToDopRate,
-    deals,
-    wonStageNames,
-    lostStageNames,
-  ]);
+      .reduce((s, d) => s + readEffectiveDealBaseValue(d), 0);
+  }, [deals, wonStageNames, lostStageNames, readEffectiveDealBaseValue]);
 
   const wonTotal = useMemo(
     () =>
       deals
         .filter((d) => wonStageNames.has(d.stage))
-        .reduce(
-          (s, d) =>
-            s + readDealBaseValue(d, currencySettings.baseCurrency, currencySettings.usdToDopRate),
-          0,
-        ),
-    [currencySettings.baseCurrency, currencySettings.usdToDopRate, deals, wonStageNames],
+        .reduce((s, d) => s + readEffectiveDealBaseValue(d), 0),
+    [deals, wonStageNames, readEffectiveDealBaseValue],
   );
   const openDealsCount = useMemo(
     () => deals.filter((d) => !wonStageNames.has(d.stage) && !lostStageNames.has(d.stage)).length,
@@ -1684,11 +1660,7 @@ function PipelinePage() {
       }
 
       // Value range
-      const valueBase = readDealBaseValue(
-        deal,
-        currencySettings.baseCurrency,
-        currencySettings.usdToDopRate,
-      );
+      const valueBase = readEffectiveDealBaseValue(deal);
       if (valueMin !== null && valueBase < valueMin) return false;
       if (valueMax !== null && valueBase > valueMax) return false;
 
@@ -1746,11 +1718,11 @@ function PipelinePage() {
     filters.closeTo,
     filters.followUpStaleDays,
     profile?.user_id,
+    isDealAssignedToCurrentUser,
     wonStageNames,
     lostStageNames,
     selectedStagesSet,
-    currencySettings.baseCurrency,
-    currencySettings.usdToDopRate,
+    readEffectiveDealBaseValue,
   ]);
 
   const activeFilterCount = useMemo(() => {
@@ -1944,7 +1916,6 @@ function PipelinePage() {
         setConvertClientDialogOpen(true);
         return;
       }
-
     } finally {
       setClosingAsWon(false);
     }
@@ -2275,7 +2246,6 @@ function PipelinePage() {
 
     setNewDealStageOverride(null);
     autoSuggestedDealNameRef.current = null;
-    selectedProductNameRef.current = null;
     setNewDeal({
       name: "",
       value: "",
@@ -2395,8 +2365,7 @@ function PipelinePage() {
                       setEditDeal(null);
                       setNewDealStageOverride(null);
                       autoSuggestedDealNameRef.current = null;
-                      selectedProductNameRef.current = null;
-                      setNewDeal({
+                                        setNewDeal({
                         name: "",
                         value: "",
                         currency: currencySettings.baseCurrency,
@@ -2733,9 +2702,13 @@ function PipelinePage() {
                             </div>
                             <div className="grid grid-cols-2 gap-3 text-[12px]">
                               <div className="min-w-0">
-                                <div className="uppercase text-[10px] text-[#98a2b3]">Valor</div>
+                                <div className="uppercase text-[10px] text-[#98a2b3]">
+                                  {primaryEstimateByDealId.has(deal.id)
+                                    ? "Valor · cotización principal"
+                                    : "Valor"}
+                                </div>
                                 <div className="mt-1 truncate font-semibold text-[#101828]">
-                                  {moneyDeal(deal)}
+                                  {formatEffectiveDealMoney(deal)}
                                 </div>
                               </div>
                               <div className="min-w-0">
@@ -2747,7 +2720,13 @@ function PipelinePage() {
                                 </div>
                               </div>
                             </div>
-                            <div className={prob > 0 ? "flex items-center gap-2 text-[11px] text-[#667085]" : "hidden"}>
+                            <div
+                              className={
+                                prob > 0
+                                  ? "flex items-center gap-2 text-[11px] text-[#667085]"
+                                  : "hidden"
+                              }
+                            >
                               <span
                                 className="shrink-0"
                                 title={`Probabilidad estimada: ${prob}%`}
@@ -2848,7 +2827,11 @@ function PipelinePage() {
                                 {contactLabel}
                               </div>
                               <div className="mt-0.5 truncate text-[11px] font-normal text-[#98a2b3]">
-                                {client?.email || client?.phone || lead?.email || lead?.phone || "Sin datos de contacto"}
+                                {client?.email ||
+                                  client?.phone ||
+                                  lead?.email ||
+                                  lead?.phone ||
+                                  "Sin datos de contacto"}
                               </div>
                             </div>
 
@@ -2857,12 +2840,14 @@ function PipelinePage() {
                                 className="inline-flex max-w-full items-center rounded-full px-2.5 py-1 text-[11px] font-normal"
                                 style={{ background: rgba(stageColor, 0.1), color: stageColor }}
                               >
-                                <span className="truncate">{getPipelineStageLabel(deal.stage)}</span>
+                                <span className="truncate">
+                                  {getPipelineStageLabel(deal.stage)}
+                                </span>
                               </span>
                             </div>
 
                             <div className="text-[13px] font-normal text-[#101828]">
-                              {moneyDeal(deal)}
+                              {formatEffectiveDealMoney(deal)}
                             </div>
 
                             <div className={prob > 0 ? "flex items-center gap-2" : "hidden"}>
@@ -2950,13 +2935,7 @@ function PipelinePage() {
                         .filter((d): d is Deal => Boolean(d) && dealMatchesFilters(d as Deal));
                       const isDragOver = dragOverStage === stage.name;
                       const stageValueTotal = stageDeals.reduce(
-                        (s, d) =>
-                          s +
-                          readDealBaseValue(
-                            d,
-                            currencySettings.baseCurrency,
-                            currencySettings.usdToDopRate,
-                          ),
+                        (s, d) => s + readEffectiveDealBaseValue(d),
                         0,
                       );
 
@@ -3030,8 +3009,7 @@ function PipelinePage() {
                                   onClick={() => {
                                     setNewDealStageOverride(stage.name);
                                     autoSuggestedDealNameRef.current = null;
-                                    selectedProductNameRef.current = null;
-                                    setNewDeal({
+                                                                    setNewDeal({
                                       name: "",
                                       value: "",
                                       currency: currencySettings.baseCurrency,
@@ -3136,9 +3114,15 @@ function PipelinePage() {
                                       className="min-w-0 truncate text-[16px] font-semibold tracking-[-0.02em]"
                                       style={{ color: stageColor }}
                                     >
-                                      {moneyDeal(deal)}
+                                      {formatEffectiveDealMoney(deal)}
                                     </div>
-                                    <div className={prob > 0 ? "flex min-w-[110px] flex-1 items-center justify-end gap-2" : "hidden"}>
+                                    <div
+                                      className={
+                                        prob > 0
+                                          ? "flex min-w-[110px] flex-1 items-center justify-end gap-2"
+                                          : "hidden"
+                                      }
+                                    >
                                       <div className="shrink-0 text-[12px] font-normal text-[#475467]">
                                         {prob}%
                                       </div>
@@ -3208,9 +3192,10 @@ function PipelinePage() {
                             client.email ||
                             client.phone ||
                             String(client.id),
-                          secondaryLabel: [client.contact_person, client.email, client.phone]
-                            .filter(Boolean)
-                            .join(" · ") || null,
+                          secondaryLabel:
+                            [client.contact_person, client.email, client.phone]
+                              .filter(Boolean)
+                              .join(" · ") || null,
                           searchText: [
                             client.company_name,
                             client.contact_person,
@@ -3229,9 +3214,8 @@ function PipelinePage() {
                             lead.email ||
                             lead.phone ||
                             String(lead.id),
-                          secondaryLabel: [lead.email, lead.phone]
-                            .filter(Boolean)
-                            .join(" · ") || null,
+                          secondaryLabel:
+                            [lead.email, lead.phone].filter(Boolean).join(" · ") || null,
                           searchText: [
                             lead.company_name,
                             lead.first_name,
@@ -3280,19 +3264,13 @@ function PipelinePage() {
                             ]);
                           }
 
-                          const suggestedName = value
-                            ? selectedProductNameRef.current
-                              ? selectedProductNameRef.current + " — " + label
-                              : label
-                            : selectedProductNameRef.current || "";
+                          const suggestedName = value ? label : "";
 
                           setNewDeal((current) => {
                             const canUpdateSuggestedName =
                               !current.name.trim() ||
                               current.name === autoSuggestedDealNameRef.current;
-                            const nextName = canUpdateSuggestedName
-                              ? suggestedName
-                              : current.name;
+                            const nextName = canUpdateSuggestedName ? suggestedName : current.name;
 
                             if (canUpdateSuggestedName) {
                               autoSuggestedDealNameRef.current = nextName || null;
@@ -3317,77 +3295,6 @@ function PipelinePage() {
                         }}
                       />
                     </div>
-
-                    {!editDeal && activeProducts.length > 0 ? (
-                      <div className="mt-3">
-                        <Label className={crmFormStyles.label}>Producto o servicio</Label>
-                        <Select
-                          value=""
-                          onValueChange={(v) => {
-                            const product = activeProducts.find((p) => String(p.id) === String(v));
-                            if (!product) return;
-                            const contactLabel =
-                              selectedSourceLead?.company_name ||
-                              formatPersonName(
-                                selectedSourceLead?.first_name,
-                                selectedSourceLead?.last_name,
-                              ) ||
-                              selectedSourceClient?.company_name ||
-                              selectedSourceClient?.contact_person ||
-                              "";
-                            const suggestedName = contactLabel
-                              ? `${product.name} — ${contactLabel}`
-                              : product.name;
-                            selectedProductNameRef.current = product.name;
-                            setNewDeal((current) => {
-                              const canUpdateSuggestedName =
-                                !current.name.trim() ||
-                                current.name === autoSuggestedDealNameRef.current;
-                              const nextName = canUpdateSuggestedName
-                                ? suggestedName
-                                : current.name;
-
-                              if (canUpdateSuggestedName) {
-                                autoSuggestedDealNameRef.current = nextName || null;
-                              }
-
-                              return {
-                                ...current,
-                                name: nextName,
-                                currency: normalizeCurrency(
-                                  product.currency ||
-                                    current.currency ||
-                                    currencySettings.baseCurrency,
-                                ),
-                                value:
-                                  current.value ||
-                                  (product.base_price != null ? String(product.base_price) : ""),
-                              };
-                            });
-                          }}
-                        >
-                          <SelectTrigger className={`${crmFormStyles.select} mt-1`}>
-                            <SelectValue
-                              placeholder={
-                                activeProductsLoading
-                                  ? "Cargando productos…"
-                                  : "Selecciona un producto para sugerir nombre y valor"
-                              }
-                            />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {activeProducts.map((product) => (
-                              <SelectItem key={product.id} value={product.id}>
-                                {product.name}
-                                {product.base_price != null
-                                  ? ` · ${money(product.base_price, product.currency)}`
-                                  : ""}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      </div>
-                    ) : null}
 
                     {!editDeal && (selectedSourceLead || selectedSourceClient) ? (
                       <div className="mt-3 rounded-[12px] border bg-white px-3 py-2.5 text-xs text-muted-foreground space-y-1.5">
@@ -3490,7 +3397,6 @@ function PipelinePage() {
                         ) : null}
                       </div>
                     ) : null}
-
                   </div>
                 ) : null}
 
@@ -3514,7 +3420,11 @@ function PipelinePage() {
                     </div>
                     <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_150px_minmax(0,1fr)]">
                       <div>
-                        <Label className={crmFormStyles.label}>Valor</Label>
+                        <Label className={crmFormStyles.label}>
+                          {editDeal && primaryEstimateByDealId.has(editDeal.id)
+                            ? "Valor · cotización principal"
+                            : "Valor"}
+                        </Label>
                         <Input
                           className={crmFormStyles.input}
                           type="number"
@@ -3523,12 +3433,19 @@ function PipelinePage() {
                           placeholder="0"
                           value={newDeal.value}
                           onChange={(e) => setNewDeal({ ...newDeal, value: e.target.value })}
+                          disabled={Boolean(editDeal && primaryEstimateByDealId.has(editDeal.id))}
                         />
+                        {editDeal && primaryEstimateByDealId.has(editDeal.id) ? (
+                          <p className="mt-1 text-xs text-slate-500">
+                            El importe viene de la cotización principal aceptada.
+                          </p>
+                        ) : null}
                       </div>
                       <div>
                         <Label className={crmFormStyles.label}>Moneda</Label>
                         <Select
                           value={normalizeCurrency(newDeal.currency)}
+                          disabled={Boolean(editDeal && primaryEstimateByDealId.has(editDeal.id))}
                           onValueChange={(value) =>
                             setNewDeal((current) => ({
                               ...current,
@@ -3626,601 +3543,850 @@ function PipelinePage() {
               accent="green"
               icon={<BriefcaseBusiness className="h-5 w-5 text-emerald-600" />}
               status={getPipelineStageLabel(selectedDeal.stage)}
+              actions={
+                <>
+                  <Select
+                    value={selectedDeal.stage}
+                    onValueChange={(stageName) => void moveDealStage(selectedDeal.id, stageName)}
+                    disabled={!canEditDeal(selectedDeal)}
+                  >
+                    <CrmDetailSelectTrigger
+                      className="h-9 w-[170px]"
+                      aria-label="Cambiar etapa de oportunidad"
+                    >
+                      <SelectValue />
+                    </CrmDetailSelectTrigger>
+                    <SelectContent>
+                      {pipelineStages.map((stage) => (
+                        <SelectItem key={stage.id} value={stage.name}>
+                          {getPipelineStageLabel(stage.name)}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button type="button" variant="outline" size="sm" className="h-9 gap-1">
+                        <MoreHorizontal className="h-4 w-4" /> Acciones
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      <DropdownMenuItem
+                        disabled={!can("deals.edit")}
+                        onSelect={() => {
+                          setEditDeal(selectedDeal);
+                          setNewDeal({
+                            name: selectedDeal.name,
+                            value: String(effectiveDealAmount(selectedDeal) ?? 0),
+                            currency: normalizeCurrency(
+                              effectiveDealCurrency(selectedDeal) || currencySettings.baseCurrency,
+                            ),
+                            probability: String(selectedDeal.probability ?? 0),
+                            expected_close: selectedDeal.expected_close || "",
+                            stage: selectedDeal.stage,
+                            source_type: selectedDeal.lead_id
+                              ? "lead"
+                              : selectedDeal.client_id
+                                ? "client"
+                                : "none",
+                            lead_id: selectedDeal.lead_id || "",
+                            client_id: selectedDeal.client_id || "",
+                          });
+                          setDialogOpen(true);
+                        }}
+                      >
+                        Editar
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        disabled={
+                          !canEditDeal(selectedDeal) ||
+                          wonStageNames.has(selectedDeal.stage) ||
+                          lostStageNames.has(selectedDeal.stage) ||
+                          closingAsLost ||
+                          closingAsWon
+                        }
+                        onSelect={() => void handleMarkDealAsWon(selectedDeal)}
+                      >
+                        Marcar como ganada
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        disabled={
+                          !canEditDeal(selectedDeal) ||
+                          wonStageNames.has(selectedDeal.stage) ||
+                          lostStageNames.has(selectedDeal.stage) ||
+                          closingAsLost ||
+                          closingAsWon
+                        }
+                        onSelect={() => setLostDialogOpen(true)}
+                      >
+                        Marcar como perdida
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        disabled={!canEditDeal(selectedDeal)}
+                        onSelect={() => void moveDealStage(selectedDeal.id, archiveStageName)}
+                      >
+                        Archivar
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        disabled={!can("deals.delete")}
+                        className="text-rose-600 focus:text-rose-600"
+                        onSelect={() => setDeleteDealId(selectedDeal.id)}
+                      >
+                        Eliminar
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </>
+              }
               onEdit={undefined}
               onDelete={undefined}
               fieldGroupDataDemo="pipeline-detail-summary"
               fields={[]}
               notes={selectedDeal.notes || undefined}
+              presentation="modal"
+              size="xl"
             >
-              <div className="space-y-4">
-                <CrmDetailSummaryGrid
-                  className="border-b border-slate-100 pb-4"
-                  items={[
-                    { key: "stage", label: "Etapa", value: getPipelineStageLabel(selectedDeal.stage) },
-                    {
-                      key: "value",
-                      label: "Valor",
-                      value: moneyDeal(selectedDeal),
-                    },
-                    {
-                      key: "probability",
-                      label: "Prob.",
-                      value: `${clamp(selectedDeal.probability ?? 0, 0, 100)}%`,
-                    },
-                    {
-                      key: "close",
-                      label: "Cierre",
-                      value: selectedDeal.expected_close
-                        ? formatDateLabel(selectedDeal.expected_close)
-                        : "—",
-                    },
-                  ]}
-                />
+              <Tabs
+                value={activeOpportunityTab}
+                onValueChange={setActiveOpportunityTab}
+                className="w-full"
+              >
+                <TabsList className="sticky top-0 z-10 -mt-5 flex h-12 w-full justify-start gap-1 overflow-x-auto rounded-none border-b border-slate-100 bg-white px-0 py-0">
+                  <TabsTrigger value="summary" className="h-12 shrink-0 rounded-none px-4">
+                    Resumen
+                  </TabsTrigger>
+                  <TabsTrigger value="quotes" className="h-12 shrink-0 rounded-none px-4">
+                    Cotizaciones
+                  </TabsTrigger>
+                  <TabsTrigger value="proposals" className="h-12 shrink-0 rounded-none px-4">
+                    Propuestas
+                  </TabsTrigger>
+                  <TabsTrigger value="activity" className="h-12 shrink-0 rounded-none px-4">
+                    Actividad
+                  </TabsTrigger>
+                  <TabsTrigger value="follow-up" className="h-12 shrink-0 rounded-none px-4">
+                    Tareas y recordatorios
+                  </TabsTrigger>
+                  <TabsTrigger value="products" className="h-12 shrink-0 rounded-none px-4">
+                    Productos
+                  </TabsTrigger>
+                  <TabsTrigger value="details" className="h-12 shrink-0 rounded-none px-4">
+                    Detalles
+                  </TabsTrigger>
+                </TabsList>
 
-                {(() => {
-                  const isWon = wonStageNames.has(selectedDeal.stage);
-                  const isLost = lostStageNames.has(selectedDeal.stage);
-                  const contactPending =
-                    Boolean(selectedDeal.lead_id || selectedDeal.client_id) &&
-                    !selectedLead &&
-                    !selectedClient &&
-                    relatedLoadedDealId !== String(selectedDeal.id);
-                  const contactName =
-                    selectedClient?.company_name ||
-                    selectedClient?.contact_person ||
-                    selectedLead?.company_name ||
-                    formatPersonName(selectedLead?.first_name, selectedLead?.last_name) ||
-                    selectedLead?.email ||
-                    selectedLead?.phone ||
-                    (contactPending ? "Cargando contacto…" : "Sin contacto conectado");
-                  const phone = selectedClient?.whatsapp || selectedClient?.phone || selectedLead?.whatsapp || selectedLead?.phone || "";
-                  const contactEmail = selectedClient?.email || selectedLead?.email || "";
-                  const responsible = selectedDeal.assigned_to
-                    ? teamByProfileId.get(String(selectedDeal.assigned_to))?.full_name ||
-                      teamByUserId.get(String(selectedDeal.assigned_to))?.full_name ||
-                      "Asignado"
-                    : "Sin asignar";
+                <TabsContent value="summary" className="mt-0 space-y-4 pt-4">
+                  <CrmDetailSummaryGrid
+                    className="border-b border-slate-100 pb-4"
+                    items={[
+                      {
+                        key: "value",
+                        label: primaryEstimateByDealId.has(selectedDeal.id)
+                          ? "Valor · cotización principal"
+                          : "Valor",
+                        value: formatEffectiveDealMoney(selectedDeal),
+                      },
+                      {
+                        key: "probability",
+                        label: "Prob.",
+                        value: `${clamp(selectedDeal.probability ?? 0, 0, 100)}%`,
+                      },
+                      {
+                        key: "close",
+                        label: "Cierre estimado",
+                        value: selectedDeal.expected_close
+                          ? formatDateLabel(selectedDeal.expected_close)
+                          : "—",
+                      },
+                      { key: "owner", label: "Responsable", value: selectedResponsible },
+                    ]}
+                  />
 
-                  return (
-                    <>
-                      <div
-                        data-demo="pipeline-next-step"
-                        className="border-b border-slate-100 pb-4"
-                      >
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="min-w-0">
-                            <div className="text-[11px] font-normal uppercase tracking-wide text-slate-500">
-                              Próxima tarea operativa
-                            </div>
-                            <div className="mt-1 text-base font-normal text-slate-950">
-                              {isWon
-                                ? "Oportunidad ganada"
-                                : isLost
-                                  ? "Oportunidad perdida"
-                                  : selectedNextTask
-                                    ? selectedNextTask.title
-                                    : "Sin tarea pendiente"}
-                            </div>
-                            <div className="mt-1 text-sm font-normal text-slate-500">
-                              {isWon
-                                ? "Ya puedes pasar esta venta a ejecución."
-                                : isLost
-                                  ? "Esta oportunidad quedó cerrada."
-                                  : selectedNextTask?.due_date
-                                    ? `Programado para ${formatDateLabel(selectedNextTask.due_date)}`
-                                    : "No hay una tarea pendiente para esta oportunidad."}
-                            </div>
-                          </div>
-
-                          <div className="flex shrink-0 flex-wrap gap-2">
-                            <CrmDetailLineButton
-                              className="h-8"
-                              disabled={isWon || isLost || !can("deals.edit")}
-                              onClick={() => openFollowUpDialogForDeal(selectedDeal)}
-                              icon={<CalendarIcon className="h-4 w-4" />}
-                            >
-                              Crear seguimiento
-                            </CrmDetailLineButton>
-                            <CrmDetailLineButton
-                              className="h-8"
-                              disabled={!can("deals.edit")}
-                              onClick={() => openCommercialFollowUp({ mode: "interaction", entity: { type: "deal", id: selectedDeal.id }, entityLabel: selectedDeal.name })}
-                              icon={<Phone className="h-4 w-4" />}
-                            >
-                              Registrar contacto
-                            </CrmDetailLineButton>
-                            <CrmDetailLineButton
-                              className="h-8"
-                              disabled={isWon || isLost}
-                              onClick={() => openReminderDialogForDeal(selectedDeal)}
-                              icon={<CalendarIcon className="h-4 w-4" />}
-                            >
-                              Recordatorio
-                            </CrmDetailLineButton>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="border-b border-slate-100 pb-4">
-                        <CommercialTimelinePanel entity={{ type: "deal", id: selectedDeal.id }} entityLabel={selectedDeal.name} compact />
-                      </div>
-
-                      <div data-demo="pipeline-contact" className="border-b border-slate-100 pb-4">
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="min-w-0">
-                            <div className="text-[11px] font-normal uppercase tracking-wide text-slate-500">
-                              Contacto
-                            </div>
-                            <div className="mt-1 truncate text-base font-normal text-slate-950">
-                              {contactName}
-                            </div>
-                            <div className="mt-1 text-sm font-normal text-slate-500">
-                              {selectedLead || selectedClient
-                                ? [contactEmail, phone].filter(Boolean).join(" · ") || "Sin email o teléfono"
-                                : contactPending
-                                  ? null
-                                  : "Esta oportunidad no tiene cliente ni prospecto conectado."}
-                            </div>
-                          </div>
-
-                          {selectedDeal.lead_id || selectedDeal.client_id ? (
-                            <CrmDetailLineButton
-                              className="h-8 shrink-0"
-                              onClick={() => {
-                                window.location.href = selectedDeal.client_id
-                                  ? "/clients"
-                                  : selectedDeal.lead_id
-                                    ? `/leads?leadId=${encodeURIComponent(String(selectedDeal.lead_id))}`
-                                    : "/leads";
-                              }}
-                              icon={<Eye className="h-4 w-4" />}
-                            >
-                              Ver
-                            </CrmDetailLineButton>
-                          ) : null}
-                        </div>
-
-                        <CrmDetailActionGrid
-                          className="mt-3"
-                          columns={3}
-                          actions={[
-                            {
-                              key: "whatsapp",
-                              label: "WhatsApp",
-                              icon: <MessageCircle className="h-4 w-4" />,
-                              disabled:
-                                !selectedLead || !(selectedLead.whatsapp || selectedLead.phone),
-                              tone: "success",
-                              onClick: () =>
-                                selectedLead && void handleOpenWhatsAppFromLead(selectedLead),
-                            },
-                            {
-                              key: "email",
-                              label: "Email",
-                              icon: <Mail className="h-4 w-4" />,
-                              disabled: !contactEmail,
-                              onClick: () => {
-                                if (!contactEmail) return;
-                                window.open(`mailto:${contactEmail}`, "_blank");
-                              },
-                            },
-                            {
-                              key: "call",
-                              label: "Llamar",
-                              icon: <Phone className="h-4 w-4" />,
-                              disabled: !phone,
-                              onClick: () => {
-                                if (!phone) return;
-                                window.open(`tel:${phone}`, "_self");
-                              },
-                            },
-                          ]}
-                        />
-                      </div>
-
-                      <div
-                        data-demo="pipeline-commercial-summary"
-                        className="border-b border-slate-100 pb-4"
-                      >
+                  <section className="border-b border-slate-100 pb-4">
+                    <div className="mb-3 flex items-center justify-between gap-3">
+                      <div>
                         <div className="text-[11px] font-normal uppercase tracking-wide text-slate-500">
-                          Resumen comercial
+                          "Cotizaciones vinculadas"
                         </div>
-
-                        <CrmDetailSummaryGrid
-                          className="mt-3"
-                          items={[
-                            {
-                              key: "value",
-                              label: "Valor",
-                              value: moneyDeal(selectedDeal),
-                            },
-                            {
-                              key: "probability",
-                              label: "Probabilidad",
-                              value: `${clamp(selectedDeal.probability ?? 0, 0, 100)}%`,
-                            },
-                            {
-                              key: "estimated-close",
-                              label: "Cierre estimado",
-                              value: selectedDeal.expected_close
-                                ? formatDateLabel(selectedDeal.expected_close)
-                                : "Sin fecha",
-                            },
-                            { key: "owner", label: "Responsable", value: responsible },
-                          ]}
-                        />
+                        <div className="mt-1 text-sm text-slate-500">
+                          {estimatesByDealId.get(selectedDeal.id)?.length || 0} vinculadas a esta
+                          oportunidad
+                        </div>
                       </div>
-
-                      <div
-                        data-demo="pipeline-deal-management"
-                        className="border-b border-slate-100 pb-4"
+                      <CrmDetailLineButton
+                        className="h-8 shrink-0"
+                        onClick={() => setActiveOpportunityTab("quotes")}
                       >
-                        <div>
-                          <div className="text-[11px] font-normal uppercase tracking-wide text-slate-500">
-                            Gestión de oportunidad
-                          </div>
-                          <div className="mt-1 text-sm font-normal text-slate-500">
-                            Cambia la etapa o administra esta oportunidad desde un solo lugar.
-                          </div>
-                        </div>
+                        Ver todas
+                      </CrmDetailLineButton>
+                    </div>
 
-                        <div className="mt-3 grid grid-cols-1 gap-2">
-                          <div>
-                            <div className="mb-1 text-[11px] font-normal text-slate-500">Etapa</div>
-                            <Select
-                              value={selectedDeal.stage}
-                              onValueChange={(stageName) =>
-                                void moveDealStage(selectedDeal.id, stageName)
-                              }
-                              disabled={!canEditDeal(selectedDeal)}
-                            >
-                              <CrmDetailSelectTrigger>
-                                <SelectValue />
-                              </CrmDetailSelectTrigger>
-                              <SelectContent className="border-slate-200 bg-white shadow-none">
-                                {pipelineStages.map((stage) => (
-                                  <SelectItem key={stage.id} value={stage.name}>
-                                    {getPipelineStageLabel(stage.name)}
-                                  </SelectItem>
-                                ))}
-                              </SelectContent>
-                            </Select>
-                          </div>
-
-                          <div className="grid grid-cols-3 gap-2">
-                            <CrmDetailLineButton
-                              disabled={!can("deals.edit")}
-                              onClick={() => {
-                                setEditDeal(selectedDeal);
-                                setNewDeal({
-                                  name: selectedDeal.name,
-                                  value: String(selectedDeal.value ?? 0),
-                                  currency: normalizeCurrency(
-                                    selectedDeal.currency || currencySettings.baseCurrency,
-                                  ),
-                                  probability: String(selectedDeal.probability ?? 0),
-                                  expected_close: selectedDeal.expected_close || "",
-                                  stage: selectedDeal.stage,
-                                  source_type: selectedDeal.lead_id ? "lead" : selectedDeal.client_id ? "client" : "none",
-                                  lead_id: selectedDeal.lead_id || "",
-                                  client_id: selectedDeal.client_id || "",
-                                });
-                                setDialogOpen(true);
-                              }}
-                            >
-                              Editar
-                            </CrmDetailLineButton>
-
-                            <CrmDetailLineButton
-                              disabled={!canEditDeal(selectedDeal)}
-                              onClick={() => void moveDealStage(selectedDeal.id, archiveStageName)}
-                            >
-                              Archivar
-                            </CrmDetailLineButton>
-
-                            <CrmDetailLineButton
-                              tone="danger"
-                              disabled={!can("deals.delete")}
-                              onClick={() => setDeleteDealId(selectedDeal.id)}
-                            >
-                              Eliminar
-                            </CrmDetailLineButton>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div data-demo="pipeline-close" className="border-b border-slate-100 pb-4">
-                        <div className="flex items-start justify-between gap-3">
-                          <div>
-                            <div className="text-[11px] font-normal uppercase tracking-wide text-slate-500">
-                              Cierre
-                            </div>
-                            <div className="mt-1 text-sm font-normal text-slate-500">
-                              {isWon
-                                ? "Esta oportunidad está marcada como ganada."
-                                : isLost
-                                  ? "Esta oportunidad está marcada como perdida."
-                                  : "Marca el resultado cuando ya esté claro."}
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-2">
-                            <CrmDetailLineButton
-                              className="h-8"
-                              disabled={
-                                !canEditDeal(selectedDeal) ||
-                                isWon ||
-                                isLost ||
-                                closingAsLost ||
-                                closingAsWon
-                              }
-                              onClick={() => setLostDialogOpen(true)}
-                            >
-                              Perdida
-                            </CrmDetailLineButton>
-
-                            <CrmDetailLineButton
-                              className="h-8"
-                              disabled={
-                                !canEditDeal(selectedDeal) ||
-                                isWon ||
-                                isLost ||
-                                closingAsLost ||
-                                closingAsWon
-                              }
-                              onClick={() => void handleMarkDealAsWon(selectedDeal)}
-                            >
-                              Ganada
-                            </CrmDetailLineButton>
-                          </div>
-                        </div>
-                      </div>
-
-                      {isWon ? (
-                        <div className="border-b border-slate-100 pb-4">
-                          <CrmDetailLineButton
-                            className="w-full"
-                            disabled={!can("projects.create")}
-                            onClick={() => void openCreateProjectPromptForDeal(selectedDeal)}
-                          >
-                            Crear proyecto desde producto
-                          </CrmDetailLineButton>
-                        </div>
-                      ) : null}
-
-                      <details className="border-b border-slate-100 pb-4">
-                        <summary className="cursor-pointer text-[11px] font-normal uppercase tracking-wide text-slate-500">
-                          Más detalles
-                        </summary>
-
-                        <div className="mt-3 space-y-3 text-sm">
-                          <div className="grid grid-cols-2 gap-3">
-                            <div>
-                              <div className="text-[11px] font-normal text-slate-500">Etapa</div>
-                              <div className="font-normal text-slate-950">{getPipelineStageLabel(selectedDeal.stage)}</div>
-                            </div>
-
-                            <div>
-                              <div className="text-[11px] font-normal text-slate-500">
-                                {selectedDeal.client_id ? "Cliente" : "Prospecto"}
+                    {primaryEstimateByDealId.get(selectedDeal.id) ? (
+                      (() => {
+                        const estimate = primaryEstimateByDealId.get(selectedDeal.id)!;
+                        return (
+                          <article className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-slate-200 p-3">
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-medium text-slate-950">
+                                  EST-{estimate.number || "—"}
+                                </span>
+                                <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700">
+                                  Principal
+                                </span>
+                                <span
+                                  className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${estimateStatusTone(estimate.status)}`}
+                                >
+                                  {estimateStatusLabel(estimate.status)}
+                                </span>
                               </div>
-                              <div className="font-normal text-slate-950">
-                                {selectedDeal.client_id || selectedDeal.lead_id ? "Conectado" : "No conectado"}
+                              <div className="mt-1 truncate text-sm text-slate-600">
+                                {estimate.title || "Cotización sin título"}
                               </div>
-                            </div>
-                          </div>
-
-                          {selectedDeal.notes ? (
-                            <div>
-                              <div className="text-[11px] font-normal text-slate-500">Notas</div>
-                              <div className="mt-1 whitespace-pre-wrap border-t border-slate-100 pt-2 text-slate-500">
-                                {selectedDeal.notes}
-                              </div>
-                            </div>
-                          ) : null}
-
-                          <div>
-                            <div className="text-[11px] font-normal text-slate-500">
-                              Productos asociados
-                            </div>
-                            {dealProductsLoading ? (
-                              <div className="mt-1 text-xs text-slate-500">Cargando productos...</div>
-                            ) : dealProducts.length ? (
-                              <div className="mt-1 divide-y divide-slate-100">
-                                {dealProducts.map((row) => {
-                                  const product = row.product_id
-                                    ? dealProductsProductById[String(row.product_id)]
-                                    : undefined;
-                                  const productLabel =
-                                    product?.name || row.custom_name || "Producto personalizado";
-                                  const qty = Math.max(1, Number(row.quantity || 1));
-                                  const unit = toNumber(row.unit_price);
-                                  const total =
-                                    row.total_price != null
-                                      ? toNumber(row.total_price)
-                                      : qty * unit;
-
-                                  return (
-                                    <div
-                                      key={row.id}
-                                      data-deal-product-row
-                                      className="space-y-2 py-2"
-                                    >
-                                      <div className="flex items-center justify-between gap-3">
-                                        <span className="min-w-0 truncate font-normal text-slate-950">
-                                          {productLabel}
-                                        </span>
-                                        <span className="shrink-0 text-slate-500">
-                                          {money(total, currencySettings.baseCurrency)}
-                                        </span>
-                                      </div>
-                                      <div className="grid grid-cols-[72px_minmax(0,1fr)_32px_32px] gap-2">
-                                        <Input
-                                          type="number"
-                                          min={1}
-                                          defaultValue={qty}
-                                          className="h-8 text-xs"
-                                          disabled={!canManageDealProducts(selectedDeal)}
-                                          onBlur={(event) => {
-                                            const next = Math.max(
-                                              1,
-                                              Math.round(Number(event.currentTarget.value) || 1),
-                                            );
-                                            if (next !== qty)
-                                              void handleUpdateDealProduct(selectedDeal, row, {
-                                                quantity: next,
-                                              });
-                                          }}
-                                        />
-                                        <Input
-                                          type="number"
-                                          min={0}
-                                          step="0.01"
-                                          defaultValue={unit}
-                                          className="h-8 text-xs"
-                                          disabled={!canManageDealProducts(selectedDeal)}
-                                          onBlur={(event) => {
-                                            const next = Math.max(
-                                              0,
-                                              Number(event.currentTarget.value) || 0,
-                                            );
-                                            if (next !== unit)
-                                              void handleUpdateDealProduct(selectedDeal, row, {
-                                                unit_price: next,
-                                              });
-                                          }}
-                                        />
-                                        <Button
-                                          type="button"
-                                          variant="ghost"
-                                          size="icon"
-                                          className="h-8 w-8 text-emerald-600"
-                                          disabled={!canManageDealProducts(selectedDeal)}
-                                          onClick={(event) => {
-                                            const container = event.currentTarget.closest(
-                                              "[data-deal-product-row]",
-                                            );
-                                            const inputs = Array.from(
-                                              container?.querySelectorAll("input") || [],
-                                            ) as HTMLInputElement[];
-                                            void handleUpdateDealProduct(selectedDeal, row, {
-                                              quantity: Number(inputs[0]?.value || qty),
-                                              unit_price: Number(inputs[1]?.value || unit),
-                                            });
-                                          }}
-                                          aria-label="Guardar producto"
-                                        >
-                                          <Check className="h-3.5 w-3.5" />
-                                        </Button>
-                                        <Button
-                                          type="button"
-                                          variant="ghost"
-                                          size="icon"
-                                          className="h-8 w-8 text-slate-400"
-                                          disabled={
-                                            !canManageDealProducts(selectedDeal) ||
-                                            removingDealProductId === row.id
-                                          }
-                                          onClick={() =>
-                                            void handleRemoveDealProduct(selectedDeal, row.id)
-                                          }
-                                          aria-label="Quitar producto"
-                                        >
-                                          <Trash2 className="h-3.5 w-3.5" />
-                                        </Button>
-                                      </div>
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            ) : (
                               <div className="mt-1 text-xs text-slate-500">
-                                Esta oportunidad no tiene productos asociados.
+                                Emitida {formatDateLabel(estimate.date_issued)}
                               </div>
-                            )}
-
-                            <div className="mt-2 grid grid-cols-[minmax(0,1fr)_64px_92px_auto] gap-2">
-                              <Select
-                                value={addDealProductValues.product_id}
-                                onValueChange={(productId) => {
-                                  const product = activeProducts.find(
-                                    (item) => String(item.id) === productId,
+                            </div>
+                            <div className="flex items-center gap-3">
+                              <span className="font-medium text-slate-950">
+                                {formatCurrencyAmount(
+                                  estimate.total || 0,
+                                  estimate.currency || currencySettings.baseCurrency,
+                                )}
+                              </span>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="h-8 gap-1 px-2 text-xs"
+                                disabled={!estimate.public_token}
+                                title={
+                                  estimate.public_token
+                                    ? "Ver cotización pública"
+                                    : "Esta cotización no tiene enlace público"
+                                }
+                                onClick={() => {
+                                  if (!estimate.public_token) return;
+                                  window.open(
+                                    `${window.location.origin}/estimate/public/${estimate.public_token}`,
+                                    "_blank",
+                                    "noopener,noreferrer",
                                   );
-                                  setAddDealProductValues((current) => ({
-                                    ...current,
-                                    product_id: productId,
-                                    unit_price:
-                                      product?.base_price != null
-                                        ? String(product.base_price)
-                                        : current.unit_price,
-                                  }));
                                 }}
-                                disabled={
-                                  !canManageDealProducts(selectedDeal) || activeProductsLoading
-                                }
                               >
-                                <CrmDetailSelectTrigger className="h-8 text-xs">
-                                  <SelectValue
-                                    placeholder={
-                                      activeProductsLoading ? "Cargando..." : "Agregar producto"
-                                    }
-                                  />
-                                </CrmDetailSelectTrigger>
-                                <SelectContent className="border-slate-200 bg-white shadow-none">
-                                  {activeProducts.map((product) => (
-                                    <SelectItem key={product.id} value={product.id}>
-                                      {product.name}
-                                    </SelectItem>
-                                  ))}
-                                </SelectContent>
-                              </Select>
-                              <Input
-                                type="number"
-                                min={1}
-                                className="h-8 text-xs"
-                                value={addDealProductValues.quantity}
-                                onChange={(event) =>
-                                  setAddDealProductValues((current) => ({
-                                    ...current,
-                                    quantity: event.target.value,
-                                  }))
-                                }
-                                disabled={!canManageDealProducts(selectedDeal)}
-                              />
-                              <Input
-                                type="number"
-                                min={0}
-                                step="0.01"
-                                className="h-8 text-xs"
-                                value={addDealProductValues.unit_price}
-                                onChange={(event) =>
-                                  setAddDealProductValues((current) => ({
-                                    ...current,
-                                    unit_price: event.target.value,
-                                  }))
-                                }
-                                disabled={!canManageDealProducts(selectedDeal)}
-                              />
+                                <ExternalLink className="h-3.5 w-3.5" />
+                                Ver pública
+                              </Button>
+                            </div>
+                          </article>
+                        );
+                      })()
+                    ) : (estimatesByDealId.get(selectedDeal.id) || []).length ? (
+                      <div className="rounded-md border border-slate-200 px-3 py-3 text-sm text-slate-600">
+                        Hay cotizaciones vinculadas, pero todavía no se ha marcado una como
+                        principal.
+                      </div>
+                    ) : (
+                      <div className="rounded-md border border-dashed border-slate-200 px-3 py-4 text-sm text-slate-500">
+                        Esta oportunidad todavía no tiene cotizaciones vinculadas.
+                      </div>
+                    )}
+                  </section>
+
+                  {(() => {
+                    const isWon = wonStageNames.has(selectedDeal.stage);
+                    const isLost = lostStageNames.has(selectedDeal.stage);
+                    const contactPending =
+                      Boolean(selectedDeal.lead_id || selectedDeal.client_id) &&
+                      !selectedLead &&
+                      !selectedClient &&
+                      relatedLoadedDealId !== String(selectedDeal.id);
+                    const contactName =
+                      selectedClient?.company_name ||
+                      selectedClient?.contact_person ||
+                      selectedLead?.company_name ||
+                      formatPersonName(selectedLead?.first_name, selectedLead?.last_name) ||
+                      selectedLead?.email ||
+                      selectedLead?.phone ||
+                      (contactPending ? "Cargando contacto…" : "Sin contacto conectado");
+                    const phone =
+                      selectedClient?.whatsapp ||
+                      selectedClient?.phone ||
+                      selectedLead?.whatsapp ||
+                      selectedLead?.phone ||
+                      "";
+                    const contactEmail = selectedClient?.email || selectedLead?.email || "";
+                    const contactKind = selectedClient
+                      ? "Cliente"
+                      : selectedLead
+                        ? "Prospecto"
+                        : null;
+                    const taskPending = relatedLoadedDealId !== String(selectedDeal.id);
+
+                    return (
+                      <>
+                        <div
+                          data-demo="pipeline-next-step"
+                          className="border-b border-slate-100 pb-4"
+                        >
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="min-w-0">
+                              <div className="text-[11px] font-normal uppercase tracking-wide text-slate-500">
+                                Próxima tarea operativa
+                              </div>
+                              {contactKind ? (
+                                <div className="mt-1 text-xs font-normal text-slate-500">
+                                  {contactKind}
+                                </div>
+                              ) : null}
+                              <div className="mt-1 text-base font-normal text-slate-950">
+                                {isWon
+                                  ? "Oportunidad ganada"
+                                  : isLost
+                                    ? "Oportunidad perdida"
+                                    : taskPending
+                                      ? "Cargando tarea…"
+                                      : selectedNextTask
+                                        ? selectedNextTask.title
+                                        : "Sin tarea vinculada"}
+                              </div>
+                              <div className="mt-1 text-sm font-normal text-slate-500">
+                                {isWon
+                                  ? "Ya puedes pasar esta venta a ejecución."
+                                  : isLost
+                                    ? "Esta oportunidad quedó cerrada."
+                                    : selectedNextTask?.due_date
+                                      ? `Programado para ${formatDateLabel(selectedNextTask.due_date)}`
+                                      : taskPending
+                                        ? "Buscando tareas vinculadas a esta oportunidad."
+                                        : "No hay una tarea vinculada directamente a esta oportunidad."}
+                              </div>
+                            </div>
+
+                            <div className="flex shrink-0 flex-wrap gap-2">
                               <CrmDetailLineButton
-                                onClick={() => void handleAddDealProduct(selectedDeal)}
-                                disabled={
-                                  !canManageDealProducts(selectedDeal) ||
-                                  addingDealProduct ||
-                                  !addDealProductValues.product_id
-                                }
+                                className="h-8"
+                                disabled={isWon || isLost || !can("deals.edit")}
+                                onClick={() => openFollowUpDialogForDeal(selectedDeal)}
+                                icon={<CalendarIcon className="h-4 w-4" />}
                               >
-                                Añadir
+                                Crear seguimiento
+                              </CrmDetailLineButton>
+                              <CrmDetailLineButton
+                                className="h-8"
+                                disabled={!can("deals.edit")}
+                                onClick={() =>
+                                  openCommercialFollowUp({
+                                    mode: "interaction",
+                                    entity: { type: "deal", id: selectedDeal.id },
+                                    entityLabel: selectedDeal.name,
+                                  })
+                                }
+                                icon={<Phone className="h-4 w-4" />}
+                              >
+                                Registrar contacto
+                              </CrmDetailLineButton>
+                              <CrmDetailLineButton
+                                className="h-8"
+                                disabled={isWon || isLost}
+                                onClick={() => openReminderDialogForDeal(selectedDeal)}
+                                icon={<CalendarIcon className="h-4 w-4" />}
+                              >
+                                Recordatorio
                               </CrmDetailLineButton>
                             </div>
                           </div>
                         </div>
-                      </details>
-                    </>
-                  );
-                })()}
-              </div>
+
+                        <div className="border-b border-slate-100 pb-4">
+                          <CommercialTimelinePanel
+                            entity={{ type: "deal", id: selectedDeal.id }}
+                            entityLabel={selectedDeal.name}
+                            compact
+                            preview
+                          />
+                          <CrmDetailLineButton
+                            className="mt-2 h-8"
+                            onClick={() => setActiveOpportunityTab("activity")}
+                          >
+                            Ver historial completo
+                          </CrmDetailLineButton>
+                        </div>
+
+                        <div
+                          data-demo="pipeline-contact"
+                          className="border-b border-slate-100 pb-4"
+                        >
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="min-w-0">
+                              <div className="text-[11px] font-normal uppercase tracking-wide text-slate-500">
+                                Contacto
+                              </div>
+                              <div className="mt-1 truncate text-base font-normal text-slate-950">
+                                {contactName}
+                              </div>
+                              <div className="mt-1 text-sm font-normal text-slate-500">
+                                {selectedLead || selectedClient
+                                  ? [contactEmail, phone].filter(Boolean).join(" · ") ||
+                                    "Sin email o teléfono"
+                                  : contactPending
+                                    ? null
+                                    : "Esta oportunidad no tiene cliente ni prospecto conectado."}
+                              </div>
+                            </div>
+
+                            {selectedDeal.lead_id || selectedDeal.client_id ? (
+                              <CrmDetailLineButton
+                                className="h-8 shrink-0"
+                                onClick={() => {
+                                  window.location.href = selectedDeal.client_id
+                                    ? "/clients"
+                                    : selectedDeal.lead_id
+                                      ? `/leads?leadId=${encodeURIComponent(String(selectedDeal.lead_id))}`
+                                      : "/leads";
+                                }}
+                                icon={<Eye className="h-4 w-4" />}
+                              >
+                                Ver
+                              </CrmDetailLineButton>
+                            ) : null}
+                          </div>
+
+                          <CrmDetailActionGrid
+                            className="mt-3"
+                            columns={3}
+                            actions={[
+                              {
+                                key: "whatsapp",
+                                label: "WhatsApp",
+                                icon: <MessageCircle className="h-4 w-4" />,
+                                disabled:
+                                  !selectedLead || !(selectedLead.whatsapp || selectedLead.phone),
+                                tone: "success",
+                                onClick: () =>
+                                  selectedLead && void handleOpenWhatsAppFromLead(selectedLead),
+                              },
+                              {
+                                key: "email",
+                                label: "Email",
+                                icon: <Mail className="h-4 w-4" />,
+                                disabled: !contactEmail,
+                                onClick: () => {
+                                  if (!contactEmail) return;
+                                  window.open(`mailto:${contactEmail}`, "_blank");
+                                },
+                              },
+                              {
+                                key: "call",
+                                label: "Llamar",
+                                icon: <Phone className="h-4 w-4" />,
+                                disabled: !phone,
+                                onClick: () => {
+                                  if (!phone) return;
+                                  window.open(`tel:${phone}`, "_self");
+                                },
+                              },
+                            ]}
+                          />
+                        </div>
+
+                        {isWon ? (
+                          <div className="border-b border-slate-100 pb-4">
+                            <CrmDetailLineButton
+                              className="w-full"
+                              disabled={!can("projects.create")}
+                              onClick={() => void openCreateProjectPromptForDeal(selectedDeal)}
+                            >
+                              Crear proyecto desde producto
+                            </CrmDetailLineButton>
+                          </div>
+                        ) : null}
+
+                        <details className="border-b border-slate-100 pb-4">
+                          <summary className="cursor-pointer text-[11px] font-normal uppercase tracking-wide text-slate-500">
+                            Más detalles
+                          </summary>
+
+                          <div className="mt-3 space-y-3 text-sm">
+                            <div className="grid grid-cols-2 gap-3">
+                              <div>
+                                <div className="text-[11px] font-normal text-slate-500">Etapa</div>
+                                <div className="font-normal text-slate-950">
+                                  {getPipelineStageLabel(selectedDeal.stage)}
+                                </div>
+                              </div>
+
+                              <div>
+                                <div className="text-[11px] font-normal text-slate-500">
+                                  {selectedDeal.client_id ? "Cliente" : "Prospecto"}
+                                </div>
+                                <div className="font-normal text-slate-950">
+                                  {selectedDeal.client_id || selectedDeal.lead_id
+                                    ? "Conectado"
+                                    : "No conectado"}
+                                </div>
+                              </div>
+                            </div>
+
+                            {selectedDeal.notes ? (
+                              <div>
+                                <div className="text-[11px] font-normal text-slate-500">Notas</div>
+                                <div className="mt-1 whitespace-pre-wrap border-t border-slate-100 pt-2 text-slate-500">
+                                  {selectedDeal.notes}
+                                </div>
+                              </div>
+                            ) : null}
+                          </div>
+                        </details>
+                      </>
+                    );
+                  })()}
+                </TabsContent>
+                <TabsContent value="proposals" className="mt-0 space-y-4 pt-4">
+                  <div className="flex items-center justify-between border-b pb-4">
+                    <div>
+                      <h2 className="text-base font-medium">Propuestas de la oportunidad</h2>
+                      <p className="text-sm text-slate-500">
+                        {dealProposals.length} propuestas vinculadas
+                      </p>
+                    </div>
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        setSelectedProposalId(null);
+                        setProposalDialogOpen(true);
+                      }}
+                    >
+                      <Plus className="mr-1 h-4 w-4" /> Crear propuesta
+                    </Button>
+                  </div>
+                  <div className="divide-y rounded-md border">
+                    {dealProposals.map((proposal) => (
+                      <button
+                        key={proposal.id}
+                        type="button"
+                        className="flex w-full items-center justify-between px-4 py-3 text-left hover:bg-slate-50"
+                        onClick={() => {
+                          setSelectedProposalId(proposal.id);
+                          setProposalDialogOpen(true);
+                        }}
+                      >
+                        <span>
+                          <strong className="block font-medium">{proposal.title}</strong>
+                          <span className="text-xs text-slate-500">
+                            {selectedClient?.company_name || "Cliente"} ·{" "}
+                            {new Date(proposal.created_at).toLocaleDateString("es-DO")}
+                          </span>
+                        </span>
+                        <span className="text-xs text-slate-500">{proposal.status}</span>
+                      </button>
+                    ))}
+                    {!dealProposals.length ? (
+                      <p className="p-6 text-center text-sm text-slate-500">
+                        Esta oportunidad todavía no tiene propuestas.
+                      </p>
+                    ) : null}
+                  </div>
+                </TabsContent>
+                <TabsContent value="quotes" className="mt-0 space-y-4 pt-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                    <div>
+                      <h2 className="text-base font-medium text-slate-950">
+                        Cotizaciones de la oportunidad
+                      </h2>
+                      <p className="mt-1 text-sm text-slate-500">
+                        {(estimatesByDealId.get(selectedDeal.id) || []).length} cotizaciones
+                        vinculadas. La principal determina el valor mostrado en el resumen.
+                      </p>
+                    </div>
+                    <CrmDetailLineButton
+                      className="h-8"
+                      onClick={() => {
+                        window.location.href = `/estimates?dealId=${encodeURIComponent(selectedDeal.id)}`;
+                      }}
+                      icon={<Plus className="h-4 w-4" />}
+                    >
+                      Crear cotización
+                    </CrmDetailLineButton>
+                  </div>
+                  {(estimatesByDealId.get(selectedDeal.id) || []).length ? (
+                    <div className="divide-y divide-slate-100 rounded-md border border-slate-200">
+                      {(estimatesByDealId.get(selectedDeal.id) || []).map((estimate) => (
+                        <article key={estimate.id} className="space-y-2 p-3">
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-medium text-slate-950">
+                                  EST-{estimate.number || "—"}
+                                </span>
+                                {estimate.is_primary ? (
+                                  <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700">
+                                    Principal
+                                  </span>
+                                ) : null}
+                              </div>
+                              <div className="mt-0.5 truncate text-sm text-slate-600">
+                                {estimate.title || "Cotización sin título"}
+                              </div>
+                            </div>
+                            <div className="shrink-0 text-right">
+                              <div className="font-medium text-slate-950">
+                                {formatCurrencyAmount(
+                                  estimate.total || 0,
+                                  estimate.currency || currencySettings.baseCurrency,
+                                )}
+                              </div>
+                              <div className="mt-1">
+                                <EstimateStatusActions
+                                  status={estimate.status}
+                                  onTransition={(nextStatus) =>
+                                    updateOpportunityEstimateStatus(estimate, nextStatus)
+                                  }
+                                  onConvert={
+                                    estimate.status === "Accepted" &&
+                                    estimate.is_primary &&
+                                    !invoiceByEstimateId[estimate.id]
+                                      ? () => convertOpportunityEstimate(estimate)
+                                      : undefined
+                                  }
+                                  onViewInvoice={
+                                    invoiceByEstimateId[estimate.id] ||
+                                    estimate.status === "Converted"
+                                      ? () => void viewOpportunityEstimateInvoice(estimate)
+                                      : undefined
+                                  }
+                                  disabled={
+                                    !can("estimates.edit") ||
+                                    updatingEstimateStatusId === estimate.id
+                                  }
+                                />
+                              </div>
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                            <span>
+                              Emitida {formatDateLabel(estimate.date_issued)}
+                              {estimate.expiry_date
+                                ? ` · Válida hasta ${formatDateLabel(estimate.expiry_date)}`
+                                : ""}
+                            </span>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              className="h-7 shrink-0 gap-1 px-2 text-xs"
+                              disabled={!estimate.public_token}
+                              title={
+                                estimate.public_token
+                                  ? "Ver cotización pública"
+                                  : "Esta cotización no tiene enlace público"
+                              }
+                              onClick={() => {
+                                if (!estimate.public_token) return;
+                                window.open(
+                                  `${window.location.origin}/estimate/public/${estimate.public_token}`,
+                                  "_blank",
+                                  "noopener,noreferrer",
+                                );
+                              }}
+                            >
+                              <ExternalLink className="h-3.5 w-3.5" />
+                              Ver pública
+                            </Button>
+                          </div>
+                        </article>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="rounded-md border border-dashed border-slate-200 px-5 py-8 text-center text-sm text-slate-500">
+                      Esta oportunidad todavía no tiene cotizaciones vinculadas.
+                    </div>
+                  )}
+                </TabsContent>
+                <TabsContent value="activity" className="mt-0 pt-4">
+                  <CommercialTimelinePanel
+                    entity={{ type: "deal", id: selectedDeal.id }}
+                    entityLabel={selectedDeal.name}
+                  />
+                </TabsContent>
+                <TabsContent value="follow-up" className="mt-0 space-y-5 pt-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                    <div>
+                      <h2 className="text-base font-medium text-slate-950">
+                        Tareas y recordatorios
+                      </h2>
+                      <p className="mt-1 text-sm text-slate-500">
+                        Elementos vinculados directamente a esta oportunidad.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <CrmDetailLineButton
+                        className="h-8"
+                        disabled={!can("tasks.create")}
+                        onClick={() => setTaskCreateOpen(true)}
+                      >
+                        Nueva tarea
+                      </CrmDetailLineButton>
+                      <CrmDetailLineButton
+                        className="h-8"
+                        disabled={
+                          wonStageNames.has(selectedDeal.stage) ||
+                          lostStageNames.has(selectedDeal.stage)
+                        }
+                        onClick={() => openReminderDialogForDeal(selectedDeal)}
+                      >
+                        Nuevo recordatorio
+                      </CrmDetailLineButton>
+                    </div>
+                  </div>
+
+                  {relatedLoadedDealId !== String(selectedDeal.id) ? (
+                    <div className="py-4 text-sm text-slate-500">
+                      Cargando tareas y recordatorios…
+                    </div>
+                  ) : (
+                    <div className="grid gap-6 lg:grid-cols-2">
+                      <section className="min-w-0">
+                        <div className="mb-3 flex items-center justify-between">
+                          <h3 className="text-sm font-medium text-slate-900">Tareas</h3>
+                          <span className="text-xs text-slate-500">{selectedDealTasks.length}</span>
+                        </div>
+                        {selectedDealTasks.length ? (
+                          <div className="divide-y divide-slate-100 rounded-md border border-slate-200">
+                            {selectedDealTasks.map((task) => {
+                              const assignee = task.assigned_to
+                                ? teamByProfileId.get(String(task.assigned_to))?.full_name ||
+                                  teamByUserId.get(String(task.assigned_to))?.full_name ||
+                                  "Asignado"
+                                : "Sin asignar";
+                              const statusLabel: Record<string, string> = {
+                                "To Do": "Por hacer",
+                                "In Progress": "En progreso",
+                                Waiting: "En espera",
+                                Completed: "Completada",
+                                Cancelled: "Cancelada",
+                              };
+                              return (
+                                <article
+                                  key={task.id}
+                                  className="flex flex-wrap items-center justify-between gap-3 p-3"
+                                >
+                                  <div className="min-w-0">
+                                    <div className="truncate text-sm font-medium text-slate-950">
+                                      {task.title}
+                                    </div>
+                                    <div className="mt-1 text-xs text-slate-500">
+                                      {statusLabel[task.status] || task.status}
+                                      {task.due_date
+                                        ? ` · Vence ${formatDateLabel(task.due_date)}`
+                                        : " · Sin fecha"}
+                                      {` · ${assignee}`}
+                                    </div>
+                                  </div>
+                                  <CrmDetailLineButton
+                                    className="h-7 shrink-0"
+                                    onClick={() => {
+                                      window.location.href = `/tasks?taskId=${encodeURIComponent(task.id)}`;
+                                    }}
+                                  >
+                                    Abrir tarea
+                                  </CrmDetailLineButton>
+                                </article>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <div className="rounded-md border border-dashed border-slate-200 px-4 py-6 text-center text-sm text-slate-500">
+                            No hay tareas vinculadas directamente a esta oportunidad.
+                          </div>
+                        )}
+                      </section>
+
+                      <section className="min-w-0">
+                        <div className="mb-3 flex items-center justify-between">
+                          <h3 className="text-sm font-medium text-slate-900">Recordatorios</h3>
+                          <span className="text-xs text-slate-500">
+                            {selectedDealReminders.length}
+                          </span>
+                        </div>
+                        {selectedDealReminders.length ? (
+                          <div className="divide-y divide-slate-100 rounded-md border border-slate-200">
+                            {selectedDealReminders.map((reminder) => (
+                              <article key={reminder.id} className="p-3">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="truncate text-sm font-medium text-slate-950">
+                                    {reminder.title}
+                                  </div>
+                                  <span className="shrink-0 rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-600">
+                                    {reminder.status === "scheduled"
+                                      ? "Programado"
+                                      : reminder.status}
+                                  </span>
+                                </div>
+                                <div className="mt-1 text-xs text-slate-500">
+                                  {formatDateTimeLabel(reminder.start_at)}
+                                  {reminder.all_day ? " · Todo el día" : ""}
+                                  {reminder.type ? ` · ${reminder.type}` : ""}
+                                </div>
+                                {reminder.description ? (
+                                  <p className="mt-2 line-clamp-3 whitespace-pre-wrap text-sm text-slate-600">
+                                    {reminder.description}
+                                  </p>
+                                ) : null}
+                              </article>
+                            ))}
+                          </div>
+                        ) : (
+                          <div className="rounded-md border border-dashed border-slate-200 px-4 py-6 text-center text-sm text-slate-500">
+                            No hay recordatorios vinculados directamente a esta oportunidad.
+                          </div>
+                        )}
+                      </section>
+                    </div>
+                  )}
+                </TabsContent>
+                <TabsContent value="products" className="mt-0 space-y-4 pt-4">
+                  <OpportunityQuoteProducts companyId={profile?.company_id} dealId={selectedDeal.id} leadId={selectedDeal.lead_id} />
+                </TabsContent>
+                <TabsContent value="details" className="mt-0 pt-4">
+                  <div className="rounded-md border border-dashed border-slate-200 px-5 py-8 text-center text-sm text-slate-500">
+                    La pestaña detalles se completará en su etapa de implementación.
+                  </div>
+                </TabsContent>
+              </Tabs>
             </DetailSheet>
           )}
+
+          <ProposalDocumentDialog
+            open={proposalDialogOpen}
+            onOpenChange={setProposalDialogOpen}
+            proposalId={selectedProposalId}
+            initialDealId={selectedDeal?.id}
+            initialClientId={selectedDeal?.client_id}
+            initialLeadId={selectedDeal?.lead_id}
+            onChanged={() => setProposalRevision((current) => current + 1)}
+          />
+
+          <TaskCreateDialog
+            open={taskCreateOpen}
+            onOpenChange={setTaskCreateOpen}
+            companyId={profile?.company_id}
+            currentUserId={profile?.user_id || user?.id || null}
+            initialValues={
+              selectedDeal
+                ? {
+                    title: `Tarea para ${selectedDeal.name}`,
+                    dealId: selectedDeal.id,
+                    clientId: selectedDeal.client_id || "",
+                    leadId: selectedDeal.lead_id || "",
+                  }
+                : undefined
+            }
+            canCreate={can("tasks.create")}
+            onCreated={() => {
+              void loadRelated();
+            }}
+          />
 
           <Dialog
             open={lostDialogOpen}
@@ -4327,12 +4493,13 @@ function PipelinePage() {
                       }`}
                     >
                       <span className="block font-medium text-slate-900">
-                        {client.company_name || client.contact_person || client.email || "Cliente sin nombre"}
+                        {client.company_name ||
+                          client.contact_person ||
+                          client.email ||
+                          "Cliente sin nombre"}
                       </span>
                       <span className="mt-0.5 block text-xs text-slate-600">
-                        {[client.email, client.phone, client.whatsapp]
-                          .filter(Boolean)
-                          .join(" · ")}
+                        {[client.email, client.phone, client.whatsapp].filter(Boolean).join(" · ")}
                         {reasons.length ? ` · Coincide por ${reasons.join(", ")}` : ""}
                       </span>
                     </button>
@@ -4428,17 +4595,13 @@ function PipelinePage() {
                     proyecto automáticamente.
                   </div>
                 )}
-
               </div>
 
               <AlertDialogFooter>
                 <AlertDialogCancel disabled={creatingProject}>Más tarde</AlertDialogCancel>
                 <AlertDialogAction
                   onClick={() => void handleCreateProjectFromWonDeal()}
-                  disabled={
-                    creatingProject ||
-                    !selectedProductId
-                  }
+                  disabled={creatingProject || !selectedProductId}
                 >
                   {creatingProject ? "Creando..." : "Crear proyecto"}
                 </AlertDialogAction>
@@ -4532,7 +4695,9 @@ function PipelinePage() {
                               </div>
                               <div className="text-[12px] font-normal text-[#667085]">
                                 Etapa:{" "}
-                                <span className="font-medium text-[#344054]">{getPipelineStageLabel(deal.stage)}</span>
+                                <span className="font-medium text-[#344054]">
+                                  {getPipelineStageLabel(deal.stage)}
+                                </span>
                               </div>
                             </div>
                             <div className="flex items-center gap-2">

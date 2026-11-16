@@ -39,11 +39,16 @@ import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
 import { useCrud } from "@/hooks/use-crud";
 import { useCompanyCurrencySettings } from "@/hooks/use-company-currency";
+import { normalizeTaxRate, useCompanyTaxes } from "@/hooks/use-company-taxes";
 import { usePermissions } from "@/hooks/use-permissions";
 import { cn } from "@/lib/utils";
 import { logActivityEvent } from "@/lib/activity-log";
 import { derivePaymentDisplayStatus } from "@/lib/payments/payment-net-balance";
+import { getInvoiceState } from "@/lib/invoices/invoice-state";
 import { groupEstimatesByClient } from "@/lib/client360-estimates";
+import { estimateStatusActions } from "@/lib/estimates/status";
+import { EstimateCreatorDialog } from "@/components/estimates/estimate-creator-dialog";
+import { EstimateStatusActions } from "@/components/estimates/estimate-status-actions";
 import {
   canRegisterClient360InvoicePayment,
   getClient360FinancialInvoices,
@@ -85,7 +90,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
-import { StatusBadge } from "@/components/ui/status-badge";
+import { getStatusDisplayLabel, StatusBadge } from "@/components/ui/status-badge";
 import {
   Table,
   TableBody,
@@ -107,8 +112,6 @@ import {
   isApprovedProposalStatus,
   isClosedDealStageValue,
   isCompletedTaskStatusValue,
-  isOverdueInvoiceStatus,
-  isSentOrOverdueInvoiceStatus,
   isSentOrViewedProposalStatus,
   normalizeStatus,
 } from "@/lib/crm/status";
@@ -131,6 +134,7 @@ import {
   convertToBaseCurrency,
   formatCurrencyAmount,
   normalizeCurrency,
+  normalizeCurrencyAmount,
   type CompanyCurrencySettings,
 } from "@/lib/currency";
 
@@ -170,7 +174,6 @@ const FINANCE_FILTERS = ["all", "pending", "overdue", "clear"] as const;
 const ACTIVITY_FILTERS = ["all", "recent7", "stale30", "stale60"] as const;
 const PROJECT_STATUSES = ["Not Started", "In Progress", "On Hold", "Completed", "Cancelled"];
 const PROJECT_PRIORITIES = ["Low", "Medium", "High", "Urgent"];
-const INVOICE_STATUSES = ["Draft", "Sent", "Paid", "Overdue", "Cancelled"];
 const CREDIT_NOTE_STATUSES = ["Draft", "Issued", "Applied", "Cancelled"];
 const SUBSCRIPTION_STATUSES = ["Trial", "Active", "Paused", "Cancelled", "Expired"];
 const SUBSCRIPTION_CYCLES = ["Weekly", "Monthly", "Quarterly", "Yearly"];
@@ -315,7 +318,9 @@ interface ClientRow {
   whatsapp: string | null;
   address: string | null;
   city: string | null;
+  state: string | null;
   country: string | null;
+  postal_code: string | null;
   tax_id: string | null;
   website: string | null;
   industry: string | null;
@@ -403,6 +408,9 @@ interface ProductRow {
   currency: string | null;
   billing_type: string | null;
   description?: string | null;
+  default_tax_id?: string | null;
+  default_tax_name?: string | null;
+  default_tax_rate?: number | string | null;
   is_active: boolean;
 }
 
@@ -422,6 +430,14 @@ interface InvoiceRow {
   due_date: string | null;
   updated_at: string;
 }
+
+type InvoiceFinanceRow = {
+  invoice_id: string;
+  balance_due: number;
+  balance_due_base: number;
+  paid_amount: number;
+  credit_amount: number;
+};
 
 interface InvoiceItemRow {
   id: string;
@@ -644,6 +660,12 @@ interface EstimateRow {
   client_id: string | null;
   number: number | null;
   title: string;
+  deal_id?: string | null;
+  is_primary?: boolean;
+  subtotal?: number | null;
+  discount_type?: string | null;
+  discount_value?: number | null;
+  notes?: string | null;
   total: number | null;
   currency: string | null;
   status: string;
@@ -1194,6 +1216,7 @@ function ClientsPage() {
   const openedClientSearchRef = useRef<string | null>(null);
   const { profile, user } = useAuth();
   const { settings: currencySettings } = useCompanyCurrencySettings();
+  const { taxes: salesTaxes, loaded: salesTaxesLoaded } = useCompanyTaxes("sales");
   const { can, role } = usePermissions();
   const canManageVault = ["super_admin", "admin", "manager"].includes(String(role || ""));
   const canCreateProposal = ["super_admin", "admin", "manager"].includes(String(role || ""));
@@ -1210,6 +1233,7 @@ function ClientsPage() {
   const [quickClientOpen, setQuickClientOpen] = useState(false);
   const [editClient, setEditClient] = useState<ClientRow | null>(null);
   const [selectedClientId, setSelectedClientId] = useState<string | null>(null);
+  const [estimateCreatorOpen, setEstimateCreatorOpen] = useState(false);
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [contactDialogOpen, setContactDialogOpen] = useState(false);
   const [editContact, setEditContact] = useState<ContactRow | null>(null);
@@ -1275,7 +1299,7 @@ function ClientsPage() {
   } = useCrud<ClientRow>({
     table: "clients",
     select:
-      "id,company_id,company_name,contact_person,email,phone,whatsapp,address,city,country,tax_id,website,industry,status,account_manager,tags,notes,drive_folder_id,drive_folder_url,created_at,updated_at",
+      "id,company_id,company_name,contact_person,email,phone,whatsapp,address,city,state,country,postal_code,tax_id,website,industry,status,account_manager,tags,notes,drive_folder_id,drive_folder_url,created_at,updated_at",
     orderBy: "updated_at",
     ascending: false,
   });
@@ -1352,7 +1376,7 @@ function ClientsPage() {
   } = useCrud<ProductRow>({
     table: "products",
     select:
-      "id,company_id,name,category,type,base_price,currency,billing_type,description,is_active",
+      "id,company_id,name,category,type,base_price,currency,billing_type,description,default_tax_id,default_tax_name,default_tax_rate,is_active",
     orderBy: "name",
     ascending: true,
     limit: 2000,
@@ -1370,6 +1394,23 @@ function ClientsPage() {
     orderBy: "updated_at",
     ascending: false,
   });
+
+  const [invoiceFinanceById, setInvoiceFinanceById] = useState<Record<string, InvoiceFinanceRow>>({});
+
+  const invoiceStateFor = (invoice: InvoiceRow) => {
+    const finance = invoiceFinanceById[invoice.id];
+    return getInvoiceState(
+      invoice,
+      finance
+        ? {
+            outstandingBalance: Number(finance.balance_due),
+            completedAmount: Number(finance.paid_amount),
+            validCredits: Number(finance.credit_amount),
+          }
+        : null,
+      new Date().toISOString().slice(0, 10),
+    );
+  };
 
   const { data: invoiceItems } = useCrud<InvoiceItemRow>({
     table: "invoice_items",
@@ -1467,6 +1508,55 @@ function ClientsPage() {
     ascending: false,
     limit: 2000,
   });
+
+  useEffect(() => {
+    const companyId = profile?.company_id;
+    if (!companyId || invoices.length === 0) {
+      setInvoiceFinanceById({});
+      return;
+    }
+
+    let active = true;
+    void (async () => {
+      const ids = invoices.map((invoice) => invoice.id);
+      const batches = Array.from({ length: Math.ceil(ids.length / 100) }, (_, index) =>
+        ids.slice(index * 100, (index + 1) * 100),
+      );
+      const results = await Promise.all(
+        batches.map((batch) =>
+          (supabase as any)
+            .from("invoice_finance_summary")
+            .select("invoice_id,balance_due,balance_due_base,paid_amount,credit_amount")
+            .eq("company_id", companyId)
+            .in("invoice_id", batch),
+        ),
+      );
+      if (!active) return;
+      const failure = results.find((result) => result.error);
+      if (failure?.error) {
+        console.error("No se pudo cargar el estado de cobro de Cliente 360:", failure.error);
+        return;
+      }
+      setInvoiceFinanceById(
+        Object.fromEntries(
+          results
+            .flatMap((result) => result.data || [])
+            .map((row: InvoiceFinanceRow) => [row.invoice_id, row]),
+        ),
+      );
+    })();
+    return () => {
+      active = false;
+    };
+  }, [invoices, payments, creditNotes, paymentMovementSummaryById, profile?.company_id]);
+
+  useEffect(() => {
+    const refreshFinancials = () => {
+      void Promise.all([fetchInvoices(), fetchPayments(), fetchCreditNotes()]);
+    };
+    window.addEventListener("corevix:invoice-financials-changed", refreshFinancials);
+    return () => window.removeEventListener("corevix:invoice-financials-changed", refreshFinancials);
+  }, [fetchInvoices, fetchPayments, fetchCreditNotes]);
 
   const {
     data: subscriptions,
@@ -1583,9 +1673,10 @@ function ClientsPage() {
     data: estimates,
     loading: estimatesLoading,
     error: estimatesError,
+    fetch: fetchEstimates,
   } = useCrud<EstimateRow>({
     table: "estimates",
-    select: "id,company_id,client_id,number,title,total,currency,status,expiry_date,updated_at",
+    select: "id,company_id,client_id,deal_id,is_primary,number,title,subtotal,discount_type,discount_value,notes,total,currency,status,expiry_date,updated_at",
     orderBy: "updated_at",
     ascending: false,
     fetchAll: true,
@@ -2077,14 +2168,11 @@ function ClientsPage() {
       const openTasks = clientTasks.filter((task) => isOpenTaskStatus(task.status));
       const overdueTasks = openTasks.filter((task) => isOverdue(task.due_date));
       const nextOpenTask = openTasks.slice().sort(compareDueDateAsc)[0] || null;
-      const pendingInvoices = clientInvoices.filter(
-        (invoice) =>
-          isSentOrOverdueInvoiceStatus(invoice.status) ||
-          normalizeStatus(invoice.status) === "partially_paid",
-      );
-      const overdueInvoices = clientInvoices.filter((invoice) =>
-        isOverdueInvoiceStatus(invoice.status),
-      );
+      const pendingInvoices = clientInvoices.filter((invoice) => {
+        const status = invoiceStateFor(invoice).collectionStatus;
+        return status === "Pending" || status === "Partially Paid" || status === "Overdue";
+      });
+      const overdueInvoices = clientInvoices.filter((invoice) => invoiceStateFor(invoice).isOverdue);
       const pendingProposals = clientProposals.filter((proposal) =>
         isSentOrViewedProposalStatus(proposal.status),
       );
@@ -2093,13 +2181,15 @@ function ClientsPage() {
       const pendingInvoiceAmount = pendingInvoices.reduce(
         (sum, invoice) =>
           sum +
-          storedOrConvertedBaseMoney(
-            invoice.total_base,
-            invoice.base_currency,
-            invoice.total,
-            rowCurrency(invoice),
-            currencySettings,
-          ),
+          (invoiceFinanceById[invoice.id]
+            ? Number(invoiceFinanceById[invoice.id].balance_due_base)
+            : storedOrConvertedBaseMoney(
+                invoice.total_base,
+                invoice.base_currency,
+                invoice.total,
+                rowCurrency(invoice),
+                currencySettings,
+              )),
         0,
       );
       const invoicedAmount = getClient360FinancialInvoices(clientInvoices).reduce(
@@ -2292,6 +2382,7 @@ function ClientsPage() {
     expensesByProject,
     internalNotesByClient,
     invoiceItemsByInvoice,
+    invoiceFinanceById,
     invoicesByClient,
     managerNameById,
     paymentsByClient,
@@ -2326,26 +2417,26 @@ function ClientsPage() {
   const activeProjectsCount = projects.filter((project) =>
     isActiveProjectStatus(project.status),
   ).length;
-  const pendingInvoicesCount = invoices.filter(
-    (invoice) =>
-      isSentOrOverdueInvoiceStatus(invoice.status) ||
-      normalizeStatus(invoice.status) === "partially_paid",
-  ).length;
+  const pendingInvoicesCount = invoices.filter((invoice) => {
+    const status = invoiceStateFor(invoice).collectionStatus;
+    return status === "Pending" || status === "Partially Paid" || status === "Overdue";
+  }).length;
   const overdueTasksCount = tasks.filter(
     (task) => !isCompletedTaskStatusValue(task.status) && isOverdue(task.due_date),
   ).length;
   const pendingInvoiceAmount = invoices
-    .filter(
-      (invoice) =>
-        isSentOrOverdueInvoiceStatus(invoice.status) ||
-        normalizeStatus(invoice.status) === "partially_paid",
-    )
+    .filter((invoice) => {
+      const status = invoiceStateFor(invoice).collectionStatus;
+      return status === "Pending" || status === "Partially Paid" || status === "Overdue";
+    })
     .reduce(
       (sum, invoice) =>
         sum +
-        Number(
-          invoice.total_base ?? rowBaseMoney(invoice.total, rowCurrency(invoice), currencySettings),
-        ),
+        (invoiceFinanceById[invoice.id]
+          ? Number(invoiceFinanceById[invoice.id].balance_due_base)
+          : Number(
+              invoice.total_base ?? rowBaseMoney(invoice.total, rowCurrency(invoice), currencySettings),
+            )),
       0,
     );
 
@@ -2599,7 +2690,14 @@ function ClientsPage() {
       .filter((row) => row.type === "credit_note")
       .reduce((sum, row) => sum + row.credit, 0);
     const overdueBalance = selectedClient.overdueInvoices.reduce(
-      (sum, invoice) => sum + Number(amount(invoice, invoice.total) || 0),
+      (sum, invoice) =>
+        sum +
+        Number(
+          amount(
+            invoice,
+            invoiceFinanceById[invoice.id]?.balance_due ?? invoice.total,
+          ) || 0,
+        ),
       0,
     );
     return {
@@ -2891,6 +2989,32 @@ function ClientsPage() {
         detail: { group, id },
       }),
     );
+  };
+
+  useEffect(() => {
+    const refresh = () => {
+      void Promise.all([fetchEstimates(), fetchInvoices()]);
+    };
+    window.addEventListener("corevix:estimates-changed", refresh);
+    return () => window.removeEventListener("corevix:estimates-changed", refresh);
+  }, [fetchEstimates, fetchInvoices]);
+
+  const changeClientEstimateStatus = async (estimateId: string, currentStatus: string, status: string) => {
+    if (
+      !profile?.company_id ||
+      !estimateStatusActions(currentStatus).some((action) => action.status === status)
+    ) return;
+    const { error } = await supabase
+      .from("estimates")
+      .update({ status })
+      .eq("company_id", profile.company_id)
+      .eq("id", estimateId);
+    if (error) {
+      toast.error(error.message);
+      return;
+    }
+    await fetchEstimates();
+    toast.success("Estado de la cotización actualizado.");
   };
 
   const renderClient360QuickDetailButton = (
@@ -3421,6 +3545,20 @@ function ClientsPage() {
       cleanInvoiceText(firstPurchasedProduct?.name) ||
       "";
     const productPrice = Math.max(0, Number(firstPurchasedProduct?.base_price || 0) || 0);
+    const catalogTax = salesTaxes.find((tax) => tax.id === firstPurchasedProduct?.default_tax_id);
+    const productTax = catalogTax ||
+      (firstPurchasedProduct?.default_tax_name || firstPurchasedProduct?.default_tax_rate
+        ? {
+            id: firstPurchasedProduct.default_tax_id || null,
+            name: firstPurchasedProduct.default_tax_name || "Impuesto",
+            rate: firstPurchasedProduct.default_tax_rate,
+          }
+        : salesTaxes.find((tax) => tax.is_default) || null);
+    const productTaxRate = productTax ? normalizeTaxRate(productTax.rate) : 0;
+    const productTaxAmount = normalizeCurrencyAmount(
+      productPrice * (productTaxRate / 100),
+      firstPurchasedProduct?.currency || "USD",
+    );
     const initialItems: InvoiceEditorItem[] = productDescription
       ? [
           {
@@ -3432,6 +3570,10 @@ function ClientsPage() {
             unit_price: productPrice,
             total: productPrice,
             is_optional: false,
+            tax_id: productTax?.id || null,
+            tax_name: productTax?.name || null,
+            tax_rate: productTaxRate,
+            tax_amount: productTaxAmount,
           },
         ]
       : [
@@ -3452,6 +3594,7 @@ function ClientsPage() {
       status: "Draft",
       client_id: client?.id || null,
       proposal_id: null,
+      estimate_id: null,
       product_id: firstPurchasedProduct?.id || null,
       currency: cleanInvoiceText(firstPurchasedProduct?.currency) || "USD",
       date_issued: isoDate(),
@@ -3478,12 +3621,15 @@ function ClientsPage() {
       relatedProposalNumber: null,
       relatedProposalTitle: null,
       productName: cleanInvoiceText(firstPurchasedProduct?.name),
-      tax: 0,
+      taxId: productTax?.id || null,
+      taxName: productTax?.name || null,
+      taxRate: productTaxRate,
+      tax: productDescription ? productTaxAmount : 0,
       discount: 0,
       legacySubtotal: 0,
       items: initialItems,
     };
-  }, [invoiceDialogClient]);
+  }, [invoiceDialogClient, salesTaxes]);
 
   const saveClientInvoiceDraft = async (
     draft: InvoiceEditorDraft,
@@ -3558,6 +3704,7 @@ function ClientsPage() {
       number: cleanInvoiceText(draft.number) || `INV-${Date.now().toString().slice(-6)}`,
       client_id: draft.client_id || invoiceDialogClient?.id || null,
       proposal_id: draft.proposal_id || null,
+      estimate_id: draft.estimate_id || null,
       product_id: draft.product_id || null,
       tax: Math.max(0, Number(draft.tax || 0) || 0),
       discount: Math.max(0, Number(draft.discount || 0) || 0),
@@ -3591,7 +3738,7 @@ function ClientsPage() {
     setInvoiceError(null);
     try {
       const db = supabase as any;
-      const { data: savedResult, error } = await db.rpc("save_invoice_with_items", {
+      const { data: savedResult, error } = await db.rpc("save_invoice_with_estimate", {
         p_invoice_id: null,
         p_invoice: record,
         p_items: rows.map((row) => ({
@@ -3621,6 +3768,7 @@ function ClientsPage() {
       if (!invoiceId) throw new Error("No se pudo confirmar el ID de la factura guardada.");
 
       await fetchInvoices();
+      if (draft.estimate_id) await fetchEstimates();
       setInvoiceDialogOpen(false);
       setInvoiceClientId(null);
       toast.success(nextStatus === "Sent" ? "Factura marcada como enviada." : "Factura creada.");
@@ -3853,7 +4001,7 @@ function ClientsPage() {
       items.push({
         id: `invoice-${invoice.id}`,
         title: `Factura pendiente ${invoice.number}`,
-        description: `${money(invoice.total, rowCurrency(invoice))} · Estado ${invoice.status}`,
+        description: `${money(invoice.total, rowCurrency(invoice))} · Cobro ${getStatusDisplayLabel(invoiceStateFor(invoice).collectionStatus || "No aplicable")}`,
         at: invoice.updated_at,
         icon: CircleDollarSign,
         tone: "bg-amber-50 text-amber-700",
@@ -4089,7 +4237,9 @@ function ClientsPage() {
       whatsapp: String(formData.get("whatsapp") || "").trim() || null,
       address: String(formData.get("address") || "").trim() || null,
       city: String(formData.get("city") || "").trim() || null,
+      state: String(formData.get("state") || "").trim() || null,
       country: String(formData.get("country") || "").trim() || null,
+      postal_code: String(formData.get("postal_code") || "").trim() || null,
       tax_id: String(formData.get("tax_id") || "").trim() || null,
       website: String(formData.get("website") || "").trim() || null,
       industry: String(formData.get("industry") || "").trim() || null,
@@ -5650,14 +5800,20 @@ function ClientsPage() {
                             Estado de los proyectos activos y en riesgo.
                           </p>
                         </div>
+                        <CrmDetailLineButton
+                          className="h-8 shrink-0"
+                          icon={<Plus className="h-4 w-4" />}
+                          onClick={() => openProjectCreator(selectedClient)}
+                          disabled={!can("projects.create")}
+                        >
+                          Crear proyecto
+                        </CrmDetailLineButton>
                       </div>
                       {selectedClient.projects.length === 0 ? (
                         <EmptyState
                           icon={<FolderKanban className="h-6 w-6" />}
                           title="No hay proyectos vinculados"
                           description="Crea el primer proyecto para este cliente sin salir del panel."
-                          actionLabel={can("projects.create") ? "Nuevo proyecto" : undefined}
-                          onAction={() => openProjectCreator(selectedClient)}
                         />
                       ) : (
                         <div className="divide-y divide-slate-100 border-y border-slate-100">
@@ -5788,7 +5944,10 @@ function ClientsPage() {
                                       </p>
                                     </div>
                                     <div className="flex shrink-0 items-center gap-2">
-                                      <StatusBadge status={invoice.status} />
+                                      <StatusBadge status={invoiceStateFor(invoice).documentStatus} />
+                                      {invoiceStateFor(invoice).collectionStatus ? (
+                                        <StatusBadge status={invoiceStateFor(invoice).collectionStatus!} />
+                                      ) : null}
                                       {renderClient360QuickDetailButton(
                                         "invoices",
                                         invoice.id,
@@ -6027,6 +6186,18 @@ function ClientsPage() {
                                     <p className="text-sm font-semibold text-slate-950">
                                       {money(netAmount, payment.currency)}
                                     </p>
+                                    {(movement?.refundAmount || 0) > 0 ? (
+                                      <p className="mt-1 text-xs text-slate-500">
+                                        Reembolsado:{" "}
+                                        {money(movement?.refundAmount, payment.currency)}
+                                      </p>
+                                    ) : null}
+                                    {(movement?.reversalAmount || 0) > 0 ? (
+                                      <p className="mt-1 text-xs text-slate-500">
+                                        Revertido:{" "}
+                                        {money(movement?.reversalAmount, payment.currency)}
+                                      </p>
+                                    ) : null}
                                     <StatusBadge status={displayStatus} />
                                   </div>
                                   {renderClient360QuickDetailButton(
@@ -6146,14 +6317,14 @@ function ClientsPage() {
                       className="space-y-4"
                       data-demo="client-360-estimates"
                     >
-                      <div className="border-b border-slate-100 pb-4">
-                        <h3 className="text-[11px] font-normal uppercase tracking-wide text-slate-500">
-                          Cotizaciones del cliente
-                        </h3>
-                        <p className="mt-1 text-sm font-normal text-slate-500">
-                          Cotizaciones vinculadas directamente a esta cuenta, separadas de sus
-                          propuestas.
-                        </p>
+                      <div className="flex flex-col gap-3 border-b border-slate-100 pb-4 sm:flex-row sm:items-start sm:justify-between">
+                        <div>
+                          <h3 className="text-[11px] font-normal uppercase tracking-wide text-slate-500">Cotizaciones del cliente</h3>
+                          <p className="mt-1 text-sm font-normal text-slate-500">Cotizaciones vinculadas directamente a esta cuenta, separadas de sus propuestas.</p>
+                        </div>
+                        <CrmDetailLineButton icon={<Plus className="h-4 w-4" />} onClick={() => setEstimateCreatorOpen(true)}>
+                          Crear cotización
+                        </CrmDetailLineButton>
                       </div>
 
                       <CrmDetailSummaryGrid
@@ -6219,7 +6390,10 @@ function ClientsPage() {
                                   <p className="text-sm font-semibold text-slate-950">
                                     {money(estimate.total, estimate.currency)}
                                   </p>
-                                  <StatusBadge status={estimate.status} />
+                                  <EstimateStatusActions
+                                    status={estimate.status}
+                                    onTransition={(nextStatus) => changeClientEstimateStatus(estimate.id, estimate.status, nextStatus)}
+                                  />
                                 </div>
                                 {renderClient360QuickDetailButton(
                                   "estimates",
@@ -7337,6 +7511,13 @@ function ClientsPage() {
         </DialogContent>
       </Dialog>
 
+      <EstimateCreatorDialog
+        open={estimateCreatorOpen}
+        onOpenChange={setEstimateCreatorOpen}
+        clientId={selectedClient?.id || null}
+        onCreated={() => void fetchEstimates()}
+      />
+
       <Dialog
         open={invoiceDialogOpen}
         onOpenChange={(open) => {
@@ -7362,28 +7543,32 @@ function ClientsPage() {
 
           <ScrollArea className="min-h-0 flex-1">
             <div className="px-4 py-5 sm:px-6">
-              <InvoiceEditor
-                mode="create"
-                initialDraft={invoiceInitialDraft}
-                clients={clients}
-                products={products}
-                proposals={proposals}
-                statusOptions={INVOICE_STATUSES}
-                saving={invoiceSaving}
-                error={invoiceError}
-                onCancel={() => {
-                  if (invoiceSaving) return;
-                  setInvoiceDialogOpen(false);
-                  setInvoiceClientId(null);
-                  setInvoiceError(null);
-                }}
-                onSaveDraft={async (draft) => {
-                  await saveClientInvoiceDraft(draft, "Draft");
-                }}
-                onConfirmSend={async (draft) => {
-                  await saveClientInvoiceDraft(draft, "Sent");
-                }}
-              />
+              {salesTaxesLoaded ? (
+                <InvoiceEditor
+                  mode="create"
+                  initialDraft={invoiceInitialDraft}
+                  clients={clients}
+                  products={products}
+                  estimates={estimates}
+                  taxes={salesTaxes}
+                  saving={invoiceSaving}
+                  error={invoiceError}
+                  onCancel={() => {
+                    if (invoiceSaving) return;
+                    setInvoiceDialogOpen(false);
+                    setInvoiceClientId(null);
+                    setInvoiceError(null);
+                  }}
+                  onSaveDraft={async (draft) => {
+                    await saveClientInvoiceDraft(draft, "Draft");
+                  }}
+                  onConfirmSend={async (draft) => {
+                    await saveClientInvoiceDraft(draft, "Sent");
+                  }}
+                />
+              ) : (
+                <div className="py-8 text-center text-sm text-slate-500">Cargando impuestos...</div>
+              )}
             </div>
           </ScrollArea>
         </DialogContent>
@@ -8361,10 +8546,26 @@ function ClientsPage() {
               />
             </div>
             <div className="space-y-1.5">
+              <Label className={crmFormStyles.label}>Provincia / estado</Label>
+              <Input
+                name="state"
+                defaultValue={editClient?.state || ""}
+                className={crmFormStyles.input}
+              />
+            </div>
+            <div className="space-y-1.5">
               <Label className={crmFormStyles.label}>País</Label>
               <Input
                 name="country"
                 defaultValue={editClient?.country || ""}
+                className={crmFormStyles.input}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label className={crmFormStyles.label}>Código postal</Label>
+              <Input
+                name="postal_code"
+                defaultValue={editClient?.postal_code || ""}
                 className={crmFormStyles.input}
               />
             </div>

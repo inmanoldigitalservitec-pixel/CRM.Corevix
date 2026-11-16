@@ -17,6 +17,11 @@ function InvoicePublicPage() {
   const [error, setError] = useState<string | null>(null);
   const [invoice, setInvoice] = useState<any | null>(null);
   const [items, setItems] = useState<any[]>([]);
+  const [financialBalance, setFinancialBalance] = useState<{
+    outstandingBalance: number;
+    completedAmount: number;
+    validCredits: number;
+  } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -30,16 +35,23 @@ function InvoicePublicPage() {
       setError(null);
       try {
         const db = supabase as any;
-        const { data, error: err } = await db.rpc("get_invoice_public", {
-          p_invoice_public_token: token,
-        });
+        const [invoiceResult, balanceResult] = await Promise.all([
+          db.rpc("get_invoice_public", { p_invoice_public_token: token }),
+          db.rpc("get_invoice_public_balance", { p_invoice_public_token: token }),
+        ]);
+        const { data, error: err } = invoiceResult;
         if (err) throw err;
+
+        if (balanceResult.error) {
+          console.error("No se pudo cargar el saldo público de la factura:", balanceResult.error);
+        }
 
         const inv = data?.invoice ?? null;
         const invItems = data?.items ?? [];
         if (!inv) {
           setInvoice(null);
           setItems([]);
+          setFinancialBalance(null);
           setError("No se encontró la factura.");
           setLoading(false);
           return;
@@ -47,6 +59,16 @@ function InvoicePublicPage() {
         if (cancelled) return;
         setInvoice(inv);
         setItems(Array.isArray(invItems) ? invItems : []);
+        const balance = balanceResult.data;
+        setFinancialBalance(
+          balance && !balanceResult.error
+            ? {
+                outstandingBalance: Number(balance.balance_due || 0),
+                completedAmount: Number(balance.completed_payments || 0),
+                validCredits: Number(balance.valid_credits || 0),
+              }
+            : null,
+        );
       } catch (e: any) {
         if (cancelled) return;
         setError(e?.message || "No se pudo cargar la factura.");
@@ -101,5 +123,12 @@ function InvoicePublicPage() {
     );
   }
 
-  return <PublicInvoiceView invoice={invoice} items={items} onPrint={() => window.print()} />;
+  return (
+    <PublicInvoiceView
+      invoice={invoice}
+      items={items}
+      financialBalance={financialBalance}
+      onPrint={() => window.print()}
+    />
+  );
 }

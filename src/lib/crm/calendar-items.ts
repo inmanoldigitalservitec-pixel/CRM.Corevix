@@ -1,4 +1,5 @@
 import { isClient360FinancialInvoiceStatus } from "../client360-invoice-financials.ts";
+import { isPaidInvoiceStatus } from "./status.ts";
 
 export type EventSourceType =
   | "calendar_event"
@@ -340,9 +341,11 @@ export function buildCalendarItems(input: BuildCalendarItemsInput): CalendarItem
       context: event.metadata?.commercial_follow_up_id
         ? "Seguimiento comercial"
         : event.type
-        ? FORM_TYPE_LABELS[event.type as FormType] || event.type
-        : "Evento manual",
-      tone: event.metadata?.commercial_follow_up_id ? "violet" as const : getCalendarEventTone(event.type),
+          ? FORM_TYPE_LABELS[event.type as FormType] || event.type
+          : "Evento manual",
+      tone: event.metadata?.commercial_follow_up_id
+        ? ("violet" as const)
+        : getCalendarEventTone(event.type),
     })),
     ...(input.tasks || [])
       .filter((task) => Boolean(task.due_date) && !linkedTaskIds.has(task.id))
@@ -361,7 +364,11 @@ export function buildCalendarItems(input: BuildCalendarItemsInput): CalendarItem
       })),
     ...(input.invoices || [])
       .filter(
-        (invoice) => Boolean(invoice.due_date) && isClient360FinancialInvoiceStatus(invoice.status),
+        (invoice) =>
+          Boolean(invoice.due_date) &&
+          isClient360FinancialInvoiceStatus(invoice.status) &&
+          !isPaidInvoiceStatus(invoice.status) &&
+          (invoice.total == null || Number(invoice.total) > 0),
       )
       .map((invoice) => ({
         id: `invoice-${invoice.id}`,

@@ -12,7 +12,7 @@ import {
   loadPaymentNetBalance,
   type PaymentMovementSummary,
 } from "@/lib/payments/payment-net-balance";
-import { normalizeCurrency } from "@/lib/currency";
+import { formatCurrencyAmount, normalizeCurrency } from "@/lib/currency";
 
 const DISPLAY_LABELS: Record<string, string> = {
   "Not Started": "No iniciado",
@@ -135,6 +135,8 @@ function PaymentsPage() {
             original_amount_base: balance.originalAmountBase,
             movement_amount: balance.movementAmount,
             movement_amount_base: balance.movementAmountBase,
+            refund_amount: balance.refundAmount,
+            reversal_amount: balance.reversalAmount,
             net_amount: balance.netAmount,
             net_amount_base: balance.netAmountBase,
             display_status: balance.displayStatus,
@@ -210,6 +212,17 @@ function PaymentsPage() {
         refreshSignal={refreshSignal}
         enrichRows={enrichPaymentRows}
         displayAmountKey="net_amount"
+        rowAmountNotes={(payment) => {
+          const currency = normalizeCurrency(payment.currency || "USD");
+          const notes: string[] = [];
+          if (Number(payment.refund_amount || 0) > 0) {
+            notes.push(`Reembolsado: ${formatCurrencyAmount(payment.refund_amount, currency)}`);
+          }
+          if (Number(payment.reversal_amount || 0) > 0) {
+            notes.push(`Revertido: ${formatCurrencyAmount(payment.reversal_amount, currency)}`);
+          }
+          return notes;
+        }}
         displayStatusKey="display_status"
         summaryLabel="Cobrado neto"
         enableDelete

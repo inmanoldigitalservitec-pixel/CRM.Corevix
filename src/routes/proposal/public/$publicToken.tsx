@@ -27,7 +27,10 @@ import {
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { ProposalTemplateRenderer } from "@/components/proposals/ProposalTemplateRenderer";
-import { getProposalDiscountAmount } from "@/components/proposals/proposal-template-rendering";
+import {
+  buildProposalRecipientAddress,
+  getProposalDiscountAmount,
+} from "@/components/proposals/proposal-template-rendering";
 import { formatCurrencyAmount } from "@/lib/currency";
 import { isExplicitZeroPrice } from "@/lib/proposals/explicit-zero-price";
 import { toast } from "sonner";
@@ -305,7 +308,7 @@ function ProposalDocumentView(props: {
     ).trim() || "Cliente";
   const clientEmail = String(proposal?.recipient_email || client?.email || "").trim();
   const clientPhone = String(proposal?.recipient_phone || client?.phone || "").trim();
-  const clientAddress = String(proposal?.recipient_address || "").trim();
+  const clientAddress = buildProposalRecipientAddress(proposal);
   const serviceDescription = String(
     (data as any)?.serviceDescription || proposal?.description || proposal?.title || "",
   ).trim();
@@ -1182,7 +1185,7 @@ function PublicProposalView(props: {
             </button>
 
             <p className="relative z-10 m-0 mt-2 text-center text-[11.5px] font-medium leading-[1.35] text-white/70">
-              Al aprobar, el sistema genera automáticamente una factura en el módulo de Invoices.
+              Tu aceptación quedará registrada en esta propuesta.
             </p>
           </section>
 
@@ -1208,14 +1211,7 @@ function ProposalPublicPage() {
   const [proposalItems, setProposalItems] = useState<any[]>([]);
   const [approving, setApproving] = useState(false);
   const [approved, setApproved] = useState(false);
-  const [invoicePublicToken, setInvoicePublicToken] = useState<string | null>(null);
   const [approveMessage, setApproveMessage] = useState<string | null>(null);
-  const [approvedInvoice, setApprovedInvoice] = useState<{
-    publicToken: string;
-    number: string | null;
-    status: string | null;
-    total: number | null;
-  } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -1249,9 +1245,7 @@ function ProposalPublicPage() {
           String(proposalData?.status || "").toLowerCase() === "approved" ||
             Boolean(proposalData?.approved_at),
         );
-        setInvoicePublicToken(null);
         setApproveMessage(null);
-        setApprovedInvoice(null);
       } catch (e: any) {
         if (cancelled) return;
         setError(e?.message || "No se pudo cargar la propuesta.");
@@ -1280,7 +1274,7 @@ function ProposalPublicPage() {
     setApproving(true);
     try {
       const db = supabase as any;
-      const { data, error: err } = await db.rpc("approve_proposal_public", {
+      const { error: err } = await db.rpc("approve_proposal_public", {
         p_proposal_public_token: token,
       });
       if (err) {
@@ -1288,23 +1282,11 @@ function ProposalPublicPage() {
         throw err;
       }
 
-      const row = Array.isArray(data) ? data[0] : data;
-      const nextInvoiceToken = row?.invoice_public_token ? String(row.invoice_public_token) : null;
-
-      setInvoicePublicToken(nextInvoiceToken);
-      if (nextInvoiceToken) {
-        setApprovedInvoice({
-          publicToken: nextInvoiceToken,
-          number: row?.invoice_number ? String(row.invoice_number) : null,
-          status: row?.invoice_status ? String(row.invoice_status) : null,
-          total: row?.invoice_total != null ? Number(row.invoice_total) : null,
-        });
-      }
-      setApproveMessage("Propuesta aprobada. Tu factura fue generada correctamente.");
+      setApproveMessage("Propuesta aceptada correctamente.");
       setApproved(true);
       setProposal((p: any) =>
         p
-          ? { ...p, status: "Approved", approved_at: p.approved_at ?? new Date().toISOString() }
+          ? { ...p, status: "Accepted", approved_at: p.approved_at ?? new Date().toISOString() }
           : p,
       );
     } catch (e: any) {
@@ -1369,29 +1351,10 @@ function ProposalPublicPage() {
         />
       )}
 
-      {approved && (approveMessage || invoicePublicToken) ? (
+      {approved && approveMessage ? (
         <div className="mx-auto w-full max-w-[430px] px-4 pb-10 -mt-6 print:hidden">
           <div className="rounded-[12px] border bg-white px-4 py-3 text-sm">
-            <div className="font-medium">{approveMessage || "Propuesta aprobada."}</div>
-            {approvedInvoice?.publicToken || invoicePublicToken ? (
-              <div className="mt-2">
-                <Button
-                  type="button"
-                  className="h-9"
-                  onClick={() => {
-                    const t = approvedInvoice?.publicToken || invoicePublicToken;
-                    if (!t) return;
-                    window.open(
-                      `${window.location.origin}/invoice/public/${t}`,
-                      "_blank",
-                      "noopener,noreferrer",
-                    );
-                  }}
-                >
-                  Ver factura
-                </Button>
-              </div>
-            ) : null}
+            <div className="font-medium">{approveMessage}</div>
           </div>
         </div>
       ) : null}

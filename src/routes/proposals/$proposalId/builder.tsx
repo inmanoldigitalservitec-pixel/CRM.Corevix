@@ -17,13 +17,7 @@ function ProposalBuilderRoute() {
         </p>
         <Link
           to="/proposals"
-          search={{
-            leadId: undefined,
-            dealId: undefined,
-            conversationId: undefined,
-            productId: undefined,
-            clientId: undefined,
-          }}
+          search={{ new: undefined, proposalId: undefined, clientId: undefined, dealId: undefined }}
           className="mt-6 inline-flex h-10 items-center rounded-full bg-blue-600 px-5 text-sm font-semibold text-white transition hover:bg-blue-700"
         >
           Volver a propuestas

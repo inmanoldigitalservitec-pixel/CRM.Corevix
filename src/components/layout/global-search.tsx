@@ -34,6 +34,8 @@ import { useAuth } from "@/hooks/use-auth";
 import { supabase } from "@/integrations/supabase/client";
 import { cn } from "@/lib/utils";
 import { formatCurrencyAmount } from "@/lib/currency";
+import { getInvoiceState } from "@/lib/invoices/invoice-state";
+import { getStatusDisplayLabel } from "@/components/ui/status-badge";
 
 type SearchGroup =
   | "clients"
@@ -643,6 +645,45 @@ export function GlobalSearch({ launcherOnly = false }: GlobalSearchProps) {
 
       if (requestId !== requestIdRef.current) return;
 
+      const invoiceFinancialRows = invoices.length
+        ? await safeData<any>(
+            db
+              .from("invoice_finance_summary")
+              .select("invoice_id,balance_due,paid_amount,credit_amount")
+              .eq("company_id", companyId)
+              .in(
+                "invoice_id",
+                invoices.map((invoice: any) => invoice.id),
+              ),
+          )
+        : [];
+      if (requestId !== requestIdRef.current) return;
+      const invoiceFinancialById = new Map(
+        invoiceFinancialRows.map((row: any) => [row.invoice_id, row]),
+      );
+      const invoiceStatusLabel = (invoice: any) => {
+        const financial = invoiceFinancialById.get(invoice.id) as any;
+        const state = getInvoiceState(
+          invoice,
+          financial
+            ? {
+                outstandingBalance: Number(financial.balance_due),
+                completedAmount: Number(financial.paid_amount),
+                validCredits: Number(financial.credit_amount),
+              }
+            : null,
+          new Date().toISOString().slice(0, 10),
+        );
+        const document = getStatusDisplayLabel(state.documentStatus);
+        const collection =
+          financial && state.collectionStatus
+            ? getStatusDisplayLabel(state.collectionStatus)
+            : null;
+        return collection
+          ? `Documento: ${document} · Cobro: ${collection}`
+          : `Documento: ${document}`;
+      };
+
       const nextItems: GlobalSearchItem[] = [
         ...clients.map((client: any) => ({
           id: client.id,
@@ -738,13 +779,19 @@ export function GlobalSearch({ launcherOnly = false }: GlobalSearchProps) {
           group: "invoices" as const,
           title: invoice.number ? `Factura ${invoice.number}` : "Factura",
           subtitle: joinParts([
-            invoice.status,
+            invoiceStatusLabel(invoice),
             formatMoney(invoice.total, invoice.currency || invoice.invoice_data?.currency),
             invoice.due_date ? `vence ${invoice.due_date}` : null,
           ]),
           meta: "Factura",
           href: `/invoices?invoiceId=${encodeURIComponent(invoice.id)}`,
-          searchText: joinParts([invoice.number, invoice.status, invoice.total, invoice.due_date]),
+          searchText: joinParts([
+            invoice.number,
+            invoice.status,
+            invoiceStatusLabel(invoice),
+            invoice.total,
+            invoice.due_date,
+          ]),
           updatedAt: invoice.updated_at,
         })),
         ...proposals.map((proposal: any) => ({

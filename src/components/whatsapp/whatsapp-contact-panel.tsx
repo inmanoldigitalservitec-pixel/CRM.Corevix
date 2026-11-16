@@ -578,13 +578,9 @@ export function WhatsappContactPanel({
 
       try {
         const db = supabase as any;
-        const [dealProductsRes, leadProductsRes] = await Promise.all([
+        const [quotesRes, leadProductsRes] = await Promise.all([
           dealId
-            ? db
-                .from("deal_products")
-                .select("product_id")
-                .eq("company_id", profile.company_id)
-                .eq("deal_id", dealId)
+            ? db.from("estimates").select("id").eq("company_id", profile.company_id).eq("deal_id", dealId)
             : Promise.resolve({ data: [], error: null }),
           leadId
             ? db
@@ -596,16 +592,22 @@ export function WhatsappContactPanel({
         ]);
 
         if (cancelled) return;
-        if (!dealProductsRes.error) {
+        const quoteIds = (quotesRes.data || []).map((row: { id: string }) => row.id);
+        const quoteItemsRes = quoteIds.length
+          ? await db.from("estimate_items").select("product_id")
+              .eq("company_id", profile.company_id).in("estimate_id", quoteIds)
+          : { data: [], error: null };
+        if (cancelled) return;
+        if (!quoteItemsRes.error) {
           setDealProductIds(
-            (Array.isArray(dealProductsRes.data) ? dealProductsRes.data : [])
+            (Array.isArray(quoteItemsRes.data) ? quoteItemsRes.data : [])
               .map((r: any) => (r?.product_id ? String(r.product_id) : null))
               .filter(Boolean) as string[],
           );
         }
         if (!leadProductsRes.error) {
           setLeadProductIds(
-            (Array.isArray(leadProductsRes.data) ? leadProductsRes.data : [])
+            (quoteIds.length ? [] : Array.isArray(leadProductsRes.data) ? leadProductsRes.data : [])
               .map((r: any) => (r?.product_id ? String(r.product_id) : null))
               .filter(Boolean) as string[],
           );

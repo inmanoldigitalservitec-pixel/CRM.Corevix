@@ -1,8 +1,7 @@
-import { Check, CreditCard, Printer } from "lucide-react";
+import { Printer } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { PayPalInvoiceButton } from "@/components/invoices/PayPalInvoiceButton";
 import { formatCurrencyAmount } from "@/lib/currency";
-import { isInvoiceEligibleForOnlinePayment } from "@/lib/payments/invoice-payment-eligibility";
+import { getInvoiceState } from "@/lib/invoices/invoice-state";
 
 type InvoiceItem = {
   id?: string;
@@ -50,17 +49,42 @@ type Invoice = {
 type PublicInvoiceViewProps = {
   invoice: Invoice;
   items: InvoiceItem[];
+  financialBalance?: {
+    outstandingBalance: number;
+    completedAmount: number;
+    validCredits: number;
+  } | null;
   onPrint?: () => void;
 };
 
-export function PublicInvoiceView({ invoice, items, onPrint }: PublicInvoiceViewProps) {
+export function PublicInvoiceView({
+  invoice,
+  items,
+  financialBalance,
+  onPrint,
+}: PublicInvoiceViewProps) {
   const data =
     invoice?.invoice_data && typeof invoice.invoice_data === "object" ? invoice.invoice_data : {};
   const currency = clean(invoice.currency) || clean(data.currency) || "USD";
-  const statusInfo = getStatusInfo(invoice.status);
-  const isPaid = clean(invoice.status).toLowerCase() === "paid";
-  const canPayOnline = isInvoiceEligibleForOnlinePayment(invoice.status);
-  const isDraft = clean(invoice.status).toLowerCase() === "draft";
+  const state = getInvoiceState(
+    {
+      status: invoice.status || "Draft",
+      due_date: invoice.due_date,
+      total: invoice.total,
+    },
+    financialBalance,
+    new Date().toISOString().slice(0, 10),
+  );
+  const documentLabel = getStatusInfo(state.documentStatus).label;
+  const collectionLabel =
+    state.documentStatus !== "Sent"
+      ? "No aplica"
+      : !financialBalance
+        ? "No disponible"
+        : state.collectionStatus === "Overdue" && state.hasPartialPayment
+          ? "Vencida · pago parcial"
+          : getStatusInfo(state.collectionStatus).label;
+  const isDraft = state.documentStatus === "Draft";
 
   const clientName = clean(data.clientCompany) || clean(data.clientName) || "Cliente";
   const clientLines = [
@@ -117,24 +141,6 @@ export function PublicInvoiceView({ invoice, items, onPrint }: PublicInvoiceView
           <Printer className="h-4 w-4" />
           Exportar PDF
         </Button>
-        {canPayOnline ? (
-          <div className="flex h-9 items-center rounded-full border border-slate-200 bg-white px-2">
-            <PayPalInvoiceButton
-              publicToken={invoice.public_token}
-              disabled={!canPayOnline}
-              onPaid={() => window.location.reload()}
-            />
-          </div>
-        ) : isPaid ? (
-          <span className="inline-flex h-9 items-center gap-2 rounded-full bg-emerald-50 px-4 text-sm font-semibold text-emerald-700">
-            <Check className="h-4 w-4" />
-            Pagada
-          </span>
-        ) : (
-          <span className="inline-flex h-9 items-center rounded-full bg-slate-100 px-4 text-sm font-semibold text-slate-700">
-            {statusInfo.label}
-          </span>
-        )}
       </div>
 
       <article className="invoice-letter-page mx-auto flex min-h-[11in] w-full min-w-0 max-w-[8.5in] flex-col bg-white px-4 py-6 shadow-[0_24px_70px_rgba(15,23,42,0.18)] sm:px-[0.62in] sm:py-[0.58in] print:h-[11in] print:w-[8.5in] print:max-w-none print:px-[0.62in] print:py-[0.58in]">
@@ -177,9 +183,10 @@ export function PublicInvoiceView({ invoice, items, onPrint }: PublicInvoiceView
           </div>
         </header>
 
-        <section className="mt-8 grid min-w-0 grid-cols-1 gap-3 border-y border-slate-200 py-4 text-[12px] sm:mt-10 sm:grid-cols-3 sm:gap-6">
+        <section className="mt-8 grid min-w-0 grid-cols-1 gap-3 border-y border-slate-200 py-4 text-[12px] sm:mt-10 sm:grid-cols-4 sm:gap-6">
           <InvoiceMeta label="Factura" value={invoice.number || "Sin numero"} />
-          <InvoiceMeta label="Estado" value={statusInfo.label} />
+          <InvoiceMeta label="Documento" value={documentLabel} />
+          <InvoiceMeta label="Cobro" value={collectionLabel} />
           <InvoiceMeta label="Vencimiento" value={formatDate(invoice.due_date)} />
         </section>
 
@@ -239,10 +246,18 @@ export function PublicInvoiceView({ invoice, items, onPrint }: PublicInvoiceView
             <SummaryLine label="DISCOUNT" value={formatMoney(discount, currency)} />
             <div className="mt-4 flex items-center justify-between bg-[#1d62f9] px-5 py-4 text-white">
               <span className="text-[15px] font-bold uppercase">
-                {isDraft ? "Total del borrador" : "Total due"}
+                {isDraft ? "Total del borrador" : "Total factura"}
               </span>
               <span className="text-[18px] font-bold">{formatMoney(total, currency)}</span>
             </div>
+            {!isDraft && financialBalance ? (
+              <div className="mt-2 flex items-center justify-between text-slate-700">
+                <span>Saldo pendiente</span>
+                <span className="font-semibold">
+                  {formatMoney(financialBalance.outstandingBalance, currency)}
+                </span>
+              </div>
+            ) : null}
           </div>
         </section>
 
@@ -265,12 +280,8 @@ export function PublicInvoiceView({ invoice, items, onPrint }: PublicInvoiceView
             ) : (
               <>
                 <div>
-                  <div className="mb-2 text-[12px] font-bold text-[#1d62f9]">Payment Info</div>
-                  <div className="flex items-center gap-1">
-                    <CreditCard className="h-3 w-3" />
-                    PayPal / transferencia
-                  </div>
-                  <div>Status: {statusInfo.label}</div>
+                  <div className="mb-2 text-[12px] font-bold text-[#1d62f9]">Estado de cobro</div>
+                  <div>{collectionLabel}</div>
                 </div>
                 <div>
                   <div className="mb-2 text-[12px] font-bold text-[#1d62f9]">
@@ -360,6 +371,8 @@ function getStatusInfo(status?: string | null) {
   const normalized = clean(status).toLowerCase();
   if (normalized === "draft") return { label: "Borrador" };
   if (normalized === "paid") return { label: "Pagada" };
+  if (normalized === "partially paid") return { label: "Parcialmente pagada" };
+  if (normalized === "pending") return { label: "Pendiente" };
   if (normalized === "overdue") return { label: "Vencida" };
   if (normalized === "cancelled" || normalized === "canceled") return { label: "Cancelada" };
   if (normalized === "sent") return { label: "Enviada" };

@@ -21,6 +21,7 @@ import { convertCurrencyAmount, formatCurrencyAmount } from "@/lib/currency";
 import { loadInvoicePaymentBalance } from "@/lib/payments/invoice-payment-balance";
 import { loadPaymentNetBalance, type PaymentNetBalance } from "@/lib/payments/payment-net-balance";
 import { mergeAddressParts } from "@/components/invoices/invoice-utils";
+import { getInvoiceState } from "@/lib/invoices/invoice-state";
 
 type PaymentWorkspaceTab = "receipt" | "details" | "movements" | "receipts";
 
@@ -50,6 +51,7 @@ type InvoiceRow = {
   base_currency?: string | null;
   exchange_rate?: number | null;
   status: string | null;
+  due_date?: string | null;
   invoice_data: Record<string, any> | null;
 };
 
@@ -168,7 +170,9 @@ export function PaymentWorkspaceDialog({
           paymentRow.invoice_id
             ? db
                 .from("invoices")
-                .select("id,number,total,currency,base_currency,exchange_rate,status,invoice_data")
+                .select(
+                  "id,number,total,currency,base_currency,exchange_rate,status,due_date,invoice_data",
+                )
                 .eq("company_id", profile.company_id)
                 .eq("id", paymentRow.invoice_id)
                 .maybeSingle()
@@ -195,11 +199,16 @@ export function PaymentWorkspaceDialog({
           const balance = await loadInvoicePaymentBalance(invoiceRow, profile.company_id);
           nextInvoiceBalance = balance.outstandingBalance;
 
-          if (balance.outstandingBalance <= 0) {
-            nextInvoiceStatus = "Paid";
-          } else if (balance.completedAmount > 0 || balance.validCredits > 0) {
-            nextInvoiceStatus = "Partially Paid";
-          }
+          const state = getInvoiceState(
+            {
+              status: invoiceRow.status || "Draft",
+              due_date: invoiceRow.due_date,
+              total: invoiceRow.total,
+            },
+            balance,
+            new Date().toISOString().slice(0, 10),
+          );
+          nextInvoiceStatus = state.collectionStatus || state.documentStatus;
         }
 
         if (cancelled) return;
@@ -292,6 +301,7 @@ export function PaymentWorkspaceDialog({
       if (error) throw error;
       toast.success("Pago confirmado.");
       setMovementRefresh((current) => current + 1);
+      window.dispatchEvent(new Event("corevix:invoice-financials-changed"));
     } catch (error: any) {
       toast.error(error?.message || "No se pudo confirmar el pago.");
     } finally {
@@ -395,7 +405,7 @@ export function PaymentWorkspaceDialog({
                 <DetailField label="Método" value={payment.method} />
                 <DetailField label="Referencia" value={payment.reference} />
                 <DetailField label="Factura" value={invoice?.number} />
-                <DetailField label="Estado factura" value={invoiceFinancialStatus} />
+                <DetailField label="Cobro de factura" value={invoiceFinancialStatus} />
                 <DetailField
                   label="Saldo factura"
                   value={
@@ -433,7 +443,10 @@ export function PaymentWorkspaceDialog({
               invoiceId={payment.invoice_id}
               currency={payment.currency || "USD"}
               availableAmount={financial.netAmount}
-              onChanged={() => setMovementRefresh((value) => value + 1)}
+              onChanged={() => {
+                setMovementRefresh((value) => value + 1);
+                window.dispatchEvent(new Event("corevix:invoice-financials-changed"));
+              }}
             />
           </TabsContent>
 

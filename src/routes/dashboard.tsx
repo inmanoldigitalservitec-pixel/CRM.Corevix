@@ -79,7 +79,7 @@ import {
 } from "@/lib/crm/status";
 import { buildDashboardInvoiceFinancials } from "@/lib/dashboard-invoice-financials";
 import { ATTENTION_PRIORITY_ORDER } from "@/lib/crm/attention-rules";
-import { isClient360FinancialInvoiceStatus } from "@/lib/client360-invoice-financials";
+import { getInvoiceState } from "@/lib/invoices/invoice-state";
 import { fetchAllPages } from "@/lib/fetch-all-pages";
 import { useCompanyCurrencySettings } from "@/hooks/use-company-currency";
 import {
@@ -223,6 +223,9 @@ type InvoiceFinancialRow = {
   invoice_id: string;
   status: string;
   finance_status: string | null;
+  due_date?: string | null;
+  paid_amount?: number | string | null;
+  credit_amount?: number | string | null;
   balance_due: number | string | null;
   paid_amount_base: number | string | null;
   balance_due_base: number | string | null;
@@ -1725,7 +1728,7 @@ function DashboardPage() {
           const { data, error } = await db
             .from("invoice_finance_summary")
             .select(
-              "invoice_id,status,finance_status,balance_due,paid_amount_base,balance_due_base",
+              "invoice_id,status,finance_status,due_date,balance_due,paid_amount,credit_amount,paid_amount_base,balance_due_base",
             )
             .eq("company_id", cid)
             .order("invoice_id")
@@ -2287,7 +2290,7 @@ function DashboardPage() {
     leads,
     tasks,
     projects,
-    invoices,
+    invoices: invoicesPending,
     proposals,
     tickets,
     calendarEvents,
@@ -3041,7 +3044,7 @@ function DashboardPage() {
   const dashboardCalendarItems = buildCalendarItems({
     calendarEvents,
     tasks,
-    invoices,
+    invoices: invoicesPending,
     proposals,
     projects,
     estimates,
@@ -3287,39 +3290,12 @@ function DashboardPage() {
     });
   };
 
-  const invoiceDocumentRows = [
-    {
-      status: "Draft",
-      count: invoices.filter((invoice) =>
-        normalizeDashboardStatus(invoice.status).includes("draft"),
-      ).length,
-    },
-    {
-      status: "Not Sent",
-      count: invoices.filter((invoice) =>
-        normalizeDashboardStatus(invoice.status).includes("not sent"),
-      ).length,
-    },
-    {
-      status: "Unpaid",
-      count: invoiceFinancialRows.filter(
-        (invoice) =>
-          isClient360FinancialInvoiceStatus(invoice.status) &&
-          Number(invoice.balance_due_base || 0) > 0 &&
-          Number(invoice.paid_amount_base || 0) <= 0 &&
-          !isOverdueInvoiceStatus(invoice.finance_status),
-      ).length,
-    },
-    {
-      status: "Partially Paid",
-      count: invoiceFinancials.partiallyPaidCount,
-    },
-    { status: "Overdue", count: invoicesOverdue.length },
-    {
-      status: "Paid",
-      count: invoiceFinancials.paidCount,
-    },
-  ];
+  const invoiceDocumentRows = (["Draft", "Sent", "Cancelled"] as const).map((status) => ({
+    status,
+    count: invoices.filter(
+      (invoice) => getInvoiceState(invoice, null, today).documentStatus === status,
+    ).length,
+  }));
   const invoiceDocumentTotal = Math.max(
     invoiceDocumentRows.reduce((sum, row) => sum + row.count, 0),
     1,

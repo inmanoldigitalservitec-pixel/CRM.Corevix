@@ -1609,73 +1609,6 @@ export type Database = {
           },
         ]
       }
-      deal_products: {
-        Row: {
-          company_id: string
-          created_at: string
-          custom_description: string | null
-          custom_name: string | null
-          deal_id: string
-          id: string
-          notes: string | null
-          product_id: string | null
-          quantity: number | null
-          total_price: number | null
-          unit_price: number | null
-          updated_at: string
-        }
-        Insert: {
-          company_id: string
-          created_at?: string
-          custom_description?: string | null
-          custom_name?: string | null
-          deal_id: string
-          id?: string
-          notes?: string | null
-          product_id?: string | null
-          quantity?: number | null
-          total_price?: number | null
-          unit_price?: number | null
-          updated_at?: string
-        }
-        Update: {
-          company_id?: string
-          created_at?: string
-          custom_description?: string | null
-          custom_name?: string | null
-          deal_id?: string
-          id?: string
-          notes?: string | null
-          product_id?: string | null
-          quantity?: number | null
-          total_price?: number | null
-          unit_price?: number | null
-          updated_at?: string
-        }
-        Relationships: [
-          {
-            foreignKeyName: "deal_products_company_id_fkey"
-            columns: ["company_id"]
-            isOneToOne: false
-            referencedRelation: "companies"
-            referencedColumns: ["id"]
-          },
-          {
-            foreignKeyName: "deal_products_deal_id_fkey"
-            columns: ["deal_id"]
-            isOneToOne: false
-            referencedRelation: "deals"
-            referencedColumns: ["id"]
-          },
-          {
-            foreignKeyName: "deal_products_product_id_fkey"
-            columns: ["product_id"]
-            isOneToOne: false
-            referencedRelation: "products"
-            referencedColumns: ["id"]
-          },
-        ]
-      }
       deal_stages: {
         Row: {
           color: string | null
@@ -8587,6 +8520,20 @@ export type Database = {
         }[]
       }
       save_invoice_with_items: {
+        Args: { p_invoice?: Json; p_invoice_id?: string; p_items?: Json }
+        Returns: {
+          created: boolean
+          discount: number
+          invoice_id: string
+          item_count: number
+          number: string
+          status: string
+          subtotal: number
+          tax: number
+          total: number
+        }[]
+      }
+      save_invoice_with_estimate: {
         Args: { p_invoice?: Json; p_invoice_id?: string; p_items?: Json }
         Returns: {
           created: boolean

@@ -241,8 +241,10 @@ function CalendarPage() {
         .not("due_date", "is", null)
         .order("due_date", { ascending: true }),
       db
-        .from("invoices")
-        .select("id,number,due_date,status,total,currency,base_currency")
+        .from("invoice_finance_summary")
+        .select(
+          "invoice_id,number,due_date,status,finance_status,balance_due,currency,base_currency",
+        )
         .eq("company_id", cid)
         .not("due_date", "is", null)
         .order("due_date", { ascending: true }),
@@ -289,10 +291,19 @@ function CalendarPage() {
         .order("payment_date", { ascending: true }),
     ]);
 
+    const financialInvoices = (invoices || []).map((invoice: any) => ({
+      id: invoice.invoice_id,
+      number: invoice.number,
+      due_date: invoice.due_date,
+      status: invoice.finance_status || invoice.status,
+      total: invoice.balance_due,
+      currency: invoice.currency,
+      base_currency: invoice.base_currency,
+    }));
     const combined: CalendarItem[] = buildCalendarItems({
       calendarEvents,
       tasks,
-      invoices,
+      invoices: financialInvoices,
       proposals,
       projects,
       estimates,
