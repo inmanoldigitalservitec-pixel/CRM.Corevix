@@ -73,8 +73,8 @@ const DEFAULTS = {
   phone_number_id: "",
   whatsapp_business_account_id: "",
   business_phone: "",
-  webhook_url: "https://chat.corevix.agency/webhooks/whatsapp",
-  bot_api_url: "https://chat.corevix.agency",
+  webhook_url: "",
+  bot_api_url: "",
   verify_token: "",
   is_connected: false,
   connection_status: "not_configured",
@@ -120,7 +120,7 @@ export function WhatsAppSettings({ className }: WhatsAppSettingsProps) {
   } | null>(null);
 
   const connected = Boolean(form.is_connected) || form.connection_status === "connected";
-  const webhookUrl = form.webhook_url || DEFAULTS.webhook_url;
+  const webhookUrl = form.webhook_url;
 
   const subscribedFields = useMemo(() => {
     const raw = form.subscribed_fields;
@@ -451,7 +451,7 @@ export function WhatsAppSettings({ className }: WhatsAppSettingsProps) {
                 <div>
                   <Label className="text-xs">Bot API URL</Label>
                   <Input
-                    placeholder="https://chat.corevix.agency"
+                    placeholder="https://tu-servidor.com"
                     className="mt-1"
                     value={form.bot_api_url}
                     onChange={(e) => setForm((p) => ({ ...p, bot_api_url: e.target.value }))}
