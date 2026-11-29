@@ -550,16 +550,12 @@ function WhatsAppPage() {
     table: "whatsapp_conversation_messages",
     companyId: profile?.company_id || null,
     enabled: Boolean(profile?.company_id),
-    onChange: (payload) => {
+    onChange: () => {
       if (activeChannel === "messenger" || activeChannel === "instagram") return;
       void loadWhatsappConversations();
-      const changedConversationId = String(
-        (payload.new as any)?.conversation_id || (payload.old as any)?.conversation_id || "",
-      ).trim();
-      if (
-        selectedConversation?.channel === "whatsapp" &&
-        (!changedConversationId || changedConversationId === selectedConversation.id)
-      ) {
+      // Always refresh the open WhatsApp thread; the event may come from a mirrored
+      // row whose conversation identifier isn't represented exactly like the view ID.
+      if (selectedConversation?.channel === "whatsapp") {
         void loadWhatsappMessages(selectedConversation.id);
       }
     },

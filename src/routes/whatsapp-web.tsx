@@ -556,15 +556,11 @@ function WhatsAppWebPage() {
     table: "whatsapp_conversation_messages",
     companyId: profile?.company_id || null,
     enabled: Boolean(profile?.company_id),
-    onChange: (payload) => {
+    onChange: () => {
       void loadWhatsappConversations();
-      const changedConversationId = String(
-        (payload.new as any)?.conversation_id || (payload.old as any)?.conversation_id || "",
-      ).trim();
-      if (
-        selectedConversation?.channel === "whatsapp" &&
-        (!changedConversationId || changedConversationId === selectedConversation.id)
-      ) {
+      // The selected chat's ID can differ from the raw change payload shape across
+      // mirrored inbox sources. Refresh its own query on every WhatsApp message event.
+      if (selectedConversation?.channel === "whatsapp") {
         void loadWhatsappMessages(selectedConversation.id);
       }
     },
