@@ -63,6 +63,7 @@ import {
   type CompanyCurrencySettings,
   type CurrencyCode,
 } from "@/lib/currency";
+import { getInvoiceDisplayNumber } from "@/lib/invoices/invoice-number";
 import { supabase as db } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 
@@ -560,7 +561,7 @@ export function SalesBasicPage({
       return projects.map((item) => ({ label: item.name, value: item.id }));
     if (field.key === "invoice_id")
       return invoices.map((item) => ({
-        label: `${item.number} · ${formatMoney(item.total, getInvoiceCurrency(item))}`,
+        label: `${getInvoiceDisplayNumber(item)} · ${formatMoney(item.total, getInvoiceCurrency(item))}`,
         value: item.id,
       }));
     if (field.key === "product_id")
@@ -1324,7 +1325,7 @@ function SalesMobileCard({
     row.project_id && projectById.get(row.project_id)
       ? { icon: FolderOpen, label: projectById.get(row.project_id)?.name || "Proyecto" }
       : row.invoice_id && invoiceById.get(row.invoice_id)
-        ? { icon: FileText, label: invoiceById.get(row.invoice_id)?.number || "Factura" }
+        ? { icon: FileText, label: invoiceById.get(row.invoice_id) ? getInvoiceDisplayNumber(invoiceById.get(row.invoice_id)!) : "Factura" }
         : row.product_id && productById.get(row.product_id)
           ? { icon: Package, label: productById.get(row.product_id)?.name || "Producto" }
           : null;

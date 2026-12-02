@@ -62,6 +62,7 @@ import {
 } from "@/components/payments/payment-form-dialog";
 import { loadInvoicePaymentBalance } from "@/lib/payments/invoice-payment-balance";
 import { getInvoiceState } from "@/lib/invoices/invoice-state";
+import { getInvoiceDisplayNumber, getInvoiceFiscalNumber } from "@/lib/invoices/invoice-number";
 import { DRAFT_INVOICE_PAYMENT_MESSAGE } from "@/lib/payments/invoice-payment-policy";
 import type { InvoiceActivityEvent } from "@/components/invoices/invoice-activity";
 import type { InvoiceDetailItem } from "@/components/invoices/invoice-items-view";
@@ -316,6 +317,7 @@ function InvoicesPage() {
   const [issuerCompany, setIssuerCompany] = useState<{
     company_name: string;
     tax_id: string | null;
+    commercial_registration_number: string | null;
     email: string | null;
     phone: string | null;
     address: string | null;
@@ -460,7 +462,7 @@ function InvoicesPage() {
 
     void supabase
       .from("companies")
-      .select("company_name,tax_id,email,phone,address,city,country,website,logo_url")
+      .select("company_name,tax_id,commercial_registration_number,email,phone,address,city,country,website,logo_url")
       .eq("id", companyId)
       .maybeSingle()
       .then(({ data: company, error }) => {
@@ -780,7 +782,7 @@ function InvoicesPage() {
         return;
       }
       setPaymentInitialValues({
-        reference: invoice.number ? `Pago ${invoice.number}` : "",
+        reference: invoice.number ? `Pago ${getInvoiceDisplayNumber(invoice)}` : "",
         invoice_id: invoice.id,
         client_id: invoice.client_id || null,
         amount: String(balance.outstandingBalance),
@@ -966,6 +968,7 @@ function InvoicesPage() {
       canDeleteDraft={isInvoiceDraft(invoice)}
       onView={() => openInvoiceDetail(invoice)}
       onOpenPublic={() => openPublicInvoice(invoice)}
+      onExportPdf={() => exportPublicInvoicePdf(invoice)}
       onCopyPublic={() => void copyPublicInvoiceLink(invoice)}
       onEdit={() => openInvoiceEditor(invoice)}
       onMarkPaid={() => void registerPayment(invoice)}
@@ -1138,6 +1141,15 @@ function InvoicesPage() {
       return;
     }
     window.open(url, "_blank", "noopener,noreferrer");
+  };
+
+  const exportPublicInvoicePdf = (inv: Invoice) => {
+    const url = getPublicInvoiceUrl(inv);
+    if (!url) {
+      toast.error("Esta factura no tiene enlace público para exportar.");
+      return;
+    }
+    window.open(`${url}?autoprint=1`, "_blank", "noopener,noreferrer");
   };
 
   const [linkedProjectId, setLinkedProjectId] = useState<string | null>(null);
@@ -1424,7 +1436,7 @@ function InvoicesPage() {
       ...invoiceDataWithoutLegacyPayment
     } = previousInvoiceData;
     const record = {
-      number: clean(draft.number) || `INV-${Date.now().toString().slice(-6)}`,
+      number: clean(draft.number) || `FACT-${Date.now().toString().slice(-6)}`,
       client_id: draft.client_id || null,
       proposal_id: draft.proposal_id || null,
       estimate_id: draft.estimate_id || null,
@@ -1440,6 +1452,9 @@ function InvoicesPage() {
       ...(nextStatus === "Sent" ? { sent_at: new Date().toISOString() } : {}),
       invoice_data: {
         ...invoiceDataWithoutLegacyPayment,
+        fiscalReceiptType: draft.fiscalReceiptType || "none",
+        fiscalSequence: draft.fiscalSequence || 380,
+        fiscalNcf: previousInvoiceData.fiscalNcf || draft.fiscalNcf || null,
         currency: clean(draft.currency) || "USD",
         clientName: clean(draft.clientName),
         clientCompany: clean(draft.clientCompany),
@@ -1644,7 +1659,10 @@ function InvoicesPage() {
       proposal?.currency ||
       "USD";
     return {
-      number: editItem?.number || `INV-${Date.now().toString().slice(-6)}`,
+      number: editItem?.number || `FACT-${Date.now().toString().slice(-6)}`,
+      fiscalReceiptType: readTextValue(sourceData.fiscalReceiptType) === "B01" ? "B01" : "none",
+      fiscalSequence: Number(sourceData.fiscalSequence || 380),
+      fiscalNcf: readTextValue(sourceData.fiscalNcf) || null,
       status: editItem?.status || "Draft",
       client_id: editItem?.client_id || null,
       proposal_id: editItem?.proposal_id || null,
@@ -1723,7 +1741,12 @@ function InvoicesPage() {
       : 0);
   const selectedSummaryFields = selected
     ? [
-        { label: "Número", value: selected.number, mono: true },
+        ...(getInvoiceFiscalNumber(selected)
+          ? [
+              { label: "NCF", value: getInvoiceFiscalNumber(selected), mono: true },
+              { label: "Número interno", value: selected.number, mono: true },
+            ]
+          : [{ label: "Número", value: selected.number, mono: true }]),
         { label: "Cliente", value: getClientLabel(selected) },
         {
           label: "Contacto",
@@ -1772,6 +1795,13 @@ function InvoicesPage() {
     {
       label: "ID fiscal",
       value: readTextValue(selectedInvoiceData.issuerTaxId) || issuerCompany?.tax_id || null,
+    },
+    {
+      label: "Registro mercantil",
+      value:
+        readTextValue(selectedInvoiceData.issuerCommercialRegistrationNumber) ||
+        issuerCompany?.commercial_registration_number ||
+        null,
     },
     {
       label: "Correo",
@@ -2174,7 +2204,7 @@ function InvoicesPage() {
                             <div className="min-w-0">
                               <div className="flex min-w-0 items-center gap-2">
                                 <span className="truncate font-normal text-slate-950">
-                                  {invoice.number}
+                                  {getInvoiceDisplayNumber(invoice)}
                                 </span>
                                 <span className="shrink-0 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-500">
                                   {getProposalNumber(invoice)}
@@ -2241,7 +2271,7 @@ function InvoicesPage() {
                   return (
                     <InvoiceMobileCard
                       key={invoice.id}
-                      number={invoice.number}
+                      number={getInvoiceDisplayNumber(invoice)}
                       client={getClientLabel(invoice)}
                       service={getProductName(invoice)}
                       proposal={getProposalNumber(invoice)}

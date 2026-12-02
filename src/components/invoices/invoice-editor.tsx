@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Send } from "lucide-react";
+import { ArrowDown, ArrowUp, Plus, Send, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import {
   Select,
   SelectContent,
@@ -104,6 +105,9 @@ export type InvoiceEditorIssuerDefaults = {
 
 export type InvoiceEditorDraft = {
   number: string;
+  fiscalReceiptType?: "none" | "B01";
+  fiscalSequence?: number;
+  fiscalNcf?: string | null;
   status: string;
   client_id: string | null;
   proposal_id: string | null;
@@ -265,6 +269,7 @@ export function InvoiceEditor({
 }: InvoiceEditorProps) {
 	  const { settings: currencySettings } = useCompanyCurrencySettings();
 	  const [draft, setDraft] = useState<InvoiceEditorDraft>(initialDraft);
+  const [showInvoiceNote, setShowInvoiceNote] = useState(Boolean(initialDraft.notes?.trim()));
   const [discountEnabled, setDiscountEnabled] = useState(() => cleanNumber(initialDraft.discount) > 0);
   const [discountPercentage, setDiscountPercentage] = useState(() =>
     getInvoiceDiscountPercentage(initialDraft),
@@ -278,6 +283,7 @@ export function InvoiceEditor({
 
   useEffect(() => {
     setDraft(initialDraft);
+    setShowInvoiceNote(Boolean(initialDraft.notes?.trim()));
     setDiscountEnabled(cleanNumber(initialDraft.discount) > 0);
     setDiscountPercentage(getInvoiceDiscountPercentage(initialDraft));
     setValidationError(null);
@@ -366,6 +372,13 @@ export function InvoiceEditor({
     : null;
   const patchDraft = (patch: Partial<InvoiceEditorDraft>) => {
     setDraft((current) => ({ ...current, ...patch }));
+  };
+
+  const loadNextB01Sequence = async () => {
+    const { data, error } = await (supabase as any).rpc("get_next_b01_ncf_sequence");
+    if (error) throw error;
+    const value = Number(Array.isArray(data) ? data[0] : data);
+    return Number.isInteger(value) && value > 0 ? value : 380;
   };
 
   const applyCurrency = (currency: string) => {
@@ -613,6 +626,7 @@ export function InvoiceEditor({
   const normalizedDraft = (status: string): InvoiceEditorDraft => ({
 	    ...draft,
 	    status,
+	    fiscalSequence: draft.fiscalSequence || 380,
 	    currency: normalizeInvoiceCurrency(draft.currency),
 	    clientAddress: mergeAddressParts(
 	      draft.clientAddress,
@@ -938,6 +952,51 @@ export function InvoiceEditor({
           </div>
         </EditorSection>
 
+        <EditorSection title="Comprobante fiscal" description="El NCF se asigna al emitir la factura; guardar un borrador no consume secuencia.">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Tipo de comprobante">
+              <Select
+                value={draft.fiscalReceiptType || "none"}
+                disabled={isIssuedStatus(draft.status)}
+                onValueChange={async (value) => {
+                  if (value === "none") {
+                    patchDraft({ fiscalReceiptType: "none", fiscalNcf: null });
+                    return;
+                  }
+                  try {
+                    const sequence = draft.fiscalReceiptType === "B01" && draft.fiscalSequence
+                      ? draft.fiscalSequence
+                      : await loadNextB01Sequence();
+                    patchDraft({ fiscalReceiptType: "B01", fiscalSequence: sequence, fiscalNcf: null });
+                  } catch {
+                    setValidationError("No se pudo cargar la secuencia fiscal de la compañía.");
+                  }
+                }}
+              >
+                <SelectTrigger className={crmFormStyles.select}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">Sin comprobante fiscal</SelectItem>
+                  <SelectItem value="B01">Factura de crédito fiscal (B01)</SelectItem>
+                </SelectContent>
+              </Select>
+            </Field>
+            {draft.fiscalReceiptType === "B01" ? (
+              <Field label="NCF · B01">
+                <div className="flex items-center gap-2">
+                  <div className="flex h-10 min-w-0 flex-1 items-center rounded-md border border-slate-200 bg-slate-50 px-3 font-medium tracking-wide text-slate-800">
+                    {draft.fiscalNcf || `B01${String(draft.fiscalSequence || 380).padStart(8, "0")}`}
+                  </div>
+                  <Button type="button" variant="outline" size="icon" aria-label="Avanzar secuencia NCF" title="Avanzar número" disabled={isIssuedStatus(draft.status)} onClick={() => patchDraft({ fiscalSequence: Math.min(99999999, (draft.fiscalSequence || 380) + 1), fiscalNcf: null })}><ArrowUp className="h-4 w-4" /></Button>
+                  <Button type="button" variant="outline" size="icon" aria-label="Retroceder secuencia NCF" title="Retroceder número" disabled={isIssuedStatus(draft.status) || (draft.fiscalSequence || 380) <= 1} onClick={() => patchDraft({ fiscalSequence: Math.max(1, (draft.fiscalSequence || 380) - 1), fiscalNcf: null })}><ArrowDown className="h-4 w-4" /></Button>
+                </div>
+                <p className="mt-1 text-xs text-slate-500">Número previsto; se confirma y reserva al emitir.</p>
+              </Field>
+            ) : null}
+          </div>
+        </EditorSection>
+
         <EditorSection title="2. Conceptos e importes" description="Añade cada producto o servicio y revisa cómo se calcula el total.">
           <SalesDocumentLineEditor
             mode="invoice"
@@ -1000,6 +1059,58 @@ export function InvoiceEditor({
           />
         </EditorSection>
 
+        <EditorSection
+          title="3. Nota para la factura"
+          description="La nota se mostrará en el documento público de la factura."
+        >
+          {showInvoiceNote || Boolean(draft.notes?.trim()) ? (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-3">
+                <Label htmlFor="invoice-public-note" className={crmFormStyles.label}>
+                  Nota para el cliente
+                </Label>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-8 px-2 text-slate-500"
+                  onClick={() => {
+                    patchDraft({ notes: null });
+                    setShowInvoiceNote(false);
+                  }}
+                  disabled={saving || isIssuedStatus(draft.status)}
+                >
+                  <X className="h-4 w-4" />
+                  Quitar nota
+                </Button>
+              </div>
+              <Textarea
+                id="invoice-public-note"
+                className={crmFormStyles.textarea}
+                value={draft.notes || ""}
+                onChange={(event) => patchDraft({ notes: event.target.value })}
+                placeholder="Escribe la nota que aparecerá en la factura pública."
+                rows={3}
+                disabled={saving || isIssuedStatus(draft.status)}
+              />
+            </div>
+          ) : (
+            <Button
+              type="button"
+              variant="outline"
+              className="h-9 rounded-md border-slate-200 bg-white shadow-none"
+              onClick={() => {
+                setShowInvoiceNote(true);
+                patchDraft({ notes: "" });
+              }}
+              disabled={saving || isIssuedStatus(draft.status)}
+            >
+              <Plus className="h-4 w-4" />
+              Agregar nota
+            </Button>
+          )}
+        </EditorSection>
+
         </div>
 
         {livePreview ? (
@@ -1014,7 +1125,15 @@ export function InvoiceEditor({
               >
                 <InvoiceDocumentPreview
                   compact
-                  invoice={{ number: draft.number || "Borrador", date_issued: draft.date_issued, due_date: draft.due_date }}
+                  invoice={{
+                    number:
+                      draft.fiscalReceiptType === "B01"
+                        ? draft.fiscalNcf || `B01${String(draft.fiscalSequence || 380).padStart(8, "0")}`
+                        : draft.number || "Borrador",
+                    internalNumber: draft.fiscalReceiptType === "B01" ? draft.number : null,
+                    date_issued: draft.date_issued,
+                    due_date: draft.due_date,
+                  }}
                   issuerFields={previewIssuerFields}
                   clientFields={previewClientFields}
                   items={previewItems}

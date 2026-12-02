@@ -36,6 +36,7 @@ import { usePermissions } from "@/hooks/use-permissions";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { convertToBaseCurrency, formatCurrencyAmount, normalizeCurrency } from "@/lib/currency";
+import { getInvoiceDisplayNumber } from "@/lib/invoices/invoice-number";
 
 export const Route = createFileRoute("/contracts")({
   component: ContractsPage,
@@ -119,7 +120,7 @@ type ContractRow = {
 
 type ClientRow = { id: string; company_name: string; contact_person: string | null };
 type ProjectRow = { id: string; name: string; client_id: string | null };
-type InvoiceRow = { id: string; number: string; total: number | null; currency: string | null; status: string; client_id: string | null };
+type InvoiceRow = { id: string; number: string; invoice_data?: Record<string, unknown> | null; total: number | null; currency: string | null; status: string; client_id: string | null };
 type ProfileRow = {
   id: string;
   user_id: string | null;
@@ -321,7 +322,7 @@ function ContractsPage() {
         .limit(1000),
       db
         .from("invoices")
-        .select("id,number,total,currency,status,client_id")
+        .select("id,number,invoice_data,total,currency,status,client_id")
         .eq("company_id", cid)
         .order("date_issued", { ascending: false })
         .limit(1000),
@@ -800,7 +801,14 @@ function ContractsPage() {
                         <TableCell>
                           <StatusBadge status={contract.status} />
                         </TableCell>
-                        <TableCell>{contract.invoice_id ? "Vinculada" : "—"}</TableCell>
+                        <TableCell>
+                          {contract.invoice_id
+                            ? (() => {
+                                const invoice = invoices.find((item) => item.id === contract.invoice_id);
+                                return invoice ? getInvoiceDisplayNumber(invoice) : "Vinculada";
+                              })()
+                            : "—"}
+                        </TableCell>
                         <TableCell>
                           <div className="max-w-[130px] truncate">
                             {assigned?.full_name || assigned?.email || "—"}
@@ -881,6 +889,7 @@ function ContractsPage() {
         clients={clientOptions}
         projects={projectOptions}
         profiles={profileOptions}
+        invoices={invoices}
       />
     </div>
   );

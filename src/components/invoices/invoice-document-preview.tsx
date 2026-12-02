@@ -48,6 +48,7 @@ export function InvoiceDocumentPreview({
 }: {
   invoice: {
     number: string;
+    internalNumber?: string | null;
     date_issued?: string | null;
     due_date?: string | null;
   };
@@ -76,6 +77,7 @@ export function InvoiceDocumentPreview({
             <h2 className={`mt-1 break-words font-normal text-slate-950 ${compact ? "text-lg" : "text-2xl"}`}>
               {invoice.number}
             </h2>
+            {invoice.internalNumber ? <div className="mt-1 text-xs text-slate-500">N.º interno: {invoice.internalNumber}</div> : null}
           </div>
           <dl className={`grid min-w-0 gap-1 ${compact ? "grid-cols-2 text-right text-[9px]" : "text-sm sm:text-right"}`}>
             {invoice.date_issued ? (

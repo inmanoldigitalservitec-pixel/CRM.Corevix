@@ -21,6 +21,7 @@ import {
 import { useAuth } from "@/hooks/use-auth";
 import { supabase } from "@/integrations/supabase/client";
 import { copyText } from "@/lib/download";
+import { getInvoiceDisplayNumber } from "@/lib/invoices/invoice-number";
 
 export const Route = createFileRoute("/pdf-export")({
   component: PdfExportPage,
@@ -67,7 +68,7 @@ function PdfExportPage() {
           .limit(60),
         db
           .from("invoices")
-          .select("id,number,status,total,updated_at,public_token")
+          .select("id,number,invoice_data,status,total,updated_at,public_token")
           .eq("company_id", profile.company_id)
           .order("updated_at", { ascending: false })
           .limit(60),
@@ -88,7 +89,7 @@ function PdfExportPage() {
       const invoiceItems: PdfItem[] = (invoiceResult.data || []).map((invoice: any) => ({
         id: invoice.id,
         kind: "invoice",
-        label: invoice.number || "Factura",
+        label: getInvoiceDisplayNumber(invoice),
         status: invoice.status || "Draft",
         amount: String(invoice.total ?? 0),
         updatedAt: invoice.updated_at || new Date().toISOString(),

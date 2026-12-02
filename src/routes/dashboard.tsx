@@ -80,6 +80,7 @@ import {
 import { buildDashboardInvoiceFinancials } from "@/lib/dashboard-invoice-financials";
 import { ATTENTION_PRIORITY_ORDER } from "@/lib/crm/attention-rules";
 import { getInvoiceState } from "@/lib/invoices/invoice-state";
+import { getInvoiceDisplayNumber, getInvoiceFiscalNumber } from "@/lib/invoices/invoice-number";
 import { fetchAllPages } from "@/lib/fetch-all-pages";
 import { useCompanyCurrencySettings } from "@/hooks/use-company-currency";
 import {
@@ -1228,7 +1229,7 @@ function DashboardInvoiceDetailDialog({
             <div className="min-w-0">
               <p className="text-[12px] font-semibold text-slate-500">Factura</p>
               <h2 className="mt-1 truncate text-[20px] font-bold tracking-normal text-slate-950">
-                {invoice.number || "Factura"}
+                {getInvoiceDisplayNumber(invoice)}
               </h2>
               <p className="mt-1 text-[13px] font-medium text-slate-500">
                 Estado: {invoice.status || "—"}
@@ -1247,7 +1248,7 @@ function DashboardInvoiceDetailDialog({
         <main className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-4 py-4 sm:px-5">
           <InvoiceDetailsPanel
             invoice={{
-              number: invoice.number || "—",
+              number: getInvoiceDisplayNumber(invoice),
               status: invoice.status || "—",
               date_issued: invoice.date_issued || null,
               due_date: invoice.due_date || null,
@@ -2627,7 +2628,7 @@ function DashboardPage() {
       .filter((i) => isSentOrOverdueInvoiceStatus(i.status))
       .map((i) => ({
         kind: "Factura",
-        title: i.number ? `Factura ${i.number}` : "Factura por cobrar",
+        title: i.number ? `Factura ${getInvoiceDisplayNumber(i)}` : "Factura por cobrar",
         dateKey: toDateKey(i.due_date),
         to: "/invoices",
       })),
@@ -2797,7 +2798,7 @@ function DashboardPage() {
         <>
           <div className="flex items-center justify-between gap-2">
             <div className="text-[13px] font-semibold truncate">
-              {item.number ? `Factura ${item.number}` : "Factura pendiente"}
+              {item.number ? `Factura ${getInvoiceDisplayNumber(item)}` : "Factura pendiente"}
             </div>
             <span
               className={
@@ -2925,7 +2926,7 @@ function DashboardPage() {
       href: conversation.to,
     })),
     ...invoicesOverdue.slice(0, 2).map((invoice) => ({
-      title: invoice.number ? `Cobrar factura ${invoice.number}` : "Cobrar factura vencida",
+      title: invoice.number ? `Cobrar factura ${getInvoiceDisplayNumber(invoice)}` : "Cobrar factura vencida",
       relatedTo: invoice.client_id
         ? clientLabel(clientById.get(String(invoice.client_id)))
         : "Sin cliente",
@@ -3227,7 +3228,7 @@ function DashboardPage() {
     .map(
       (invoice) =>
         [
-          invoice.number ? `Factura ${invoice.number}` : "Factura pendiente",
+          invoice.number ? `Factura ${getInvoiceDisplayNumber(invoice)}` : "Factura pendiente",
           `${invoice.clientName || "Sin cliente vinculado"} · ${formatMoney(toNumber(invoice.total), invoiceCurrency(invoice))}`,
           invoice.isOverdue ? "Vencida" : invoice.status || "Pendiente",
           invoice.isOverdue ? "red" : "orange",
@@ -3419,10 +3420,10 @@ function DashboardPage() {
           [
             invoice.isOverdue
               ? invoice.number
-                ? `Factura vencida ${invoice.number}`
+                ? `Factura vencida ${getInvoiceDisplayNumber(invoice)}`
                 : "Factura vencida"
               : invoice.number
-                ? `Factura pendiente ${invoice.number}`
+                ? `Factura pendiente ${getInvoiceDisplayNumber(invoice)}`
                 : "Factura pendiente",
             `${invoice.clientName || "Sin cliente vinculado"} · ${
               invoice.due_date ? formatShortDate(invoice.due_date) : "Sin vencimiento"
@@ -3625,7 +3626,7 @@ function DashboardPage() {
     ...pendingInvoiceItems.map((invoice) => ({
       id: invoice.id,
       type: "sales" as const,
-      title: invoice.number ? `Factura ${invoice.number}` : "Factura pendiente",
+      title: invoice.number ? `Factura ${getInvoiceDisplayNumber(invoice)}` : "Factura pendiente",
       subtitle: `${invoice.clientName || "Sin cliente vinculado"} · ${formatMoney(toNumber(invoice.total), invoiceCurrency(invoice))}`,
       badge: invoice.isOverdue ? "Vencida" : invoice.status || "Pendiente",
       tone: (invoice.isOverdue ? "red" : "orange") as "red" | "orange",
@@ -3970,7 +3971,12 @@ function DashboardPage() {
     "—";
   const selectedInvoiceSummaryFields = selectedDashboardInvoice
     ? [
-        { label: "Número", value: selectedDashboardInvoice.number || "—", mono: true },
+        ...(getInvoiceFiscalNumber(selectedDashboardInvoice)
+          ? [
+              { label: "NCF", value: getInvoiceFiscalNumber(selectedDashboardInvoice), mono: true },
+              { label: "Número interno", value: selectedDashboardInvoice.number || "—", mono: true },
+            ]
+          : [{ label: "Número", value: selectedDashboardInvoice.number || "—", mono: true }]),
         { label: "Cliente", value: selectedInvoiceClientLabel },
         {
           label: "Contacto",
@@ -4033,13 +4039,13 @@ function DashboardPage() {
         {
           key: "created",
           title: "Factura creada",
-          description: selectedDashboardInvoice.number || "Factura",
+          description: getInvoiceDisplayNumber(selectedDashboardInvoice),
           rawDate: selectedDashboardInvoice.created_at,
         },
         {
           key: "updated",
           title: "Factura actualizada",
-          description: selectedDashboardInvoice.number || "Factura",
+          description: getInvoiceDisplayNumber(selectedDashboardInvoice),
           rawDate:
             selectedDashboardInvoice.updated_at &&
             selectedDashboardInvoice.updated_at !== selectedDashboardInvoice.created_at
@@ -4189,7 +4195,7 @@ function DashboardPage() {
                 {
                   id: pendingInvoiceItems[0].id,
                   label: pendingInvoiceItems[0].number
-                    ? `Factura ${pendingInvoiceItems[0].number}`
+                    ? `Factura ${getInvoiceDisplayNumber(pendingInvoiceItems[0])}`
                     : "Factura pendiente",
                   value: pendingInvoiceItems[0].clientName || "Sin cliente vinculado",
                   meta: formatMoney(

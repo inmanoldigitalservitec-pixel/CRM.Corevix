@@ -24,6 +24,7 @@ import { useAuth } from "@/hooks/use-auth";
 import { supabase } from "@/integrations/supabase/client";
 import { logActivityEvent } from "@/lib/activity-log";
 import { getInvoiceState } from "@/lib/invoices/invoice-state";
+import { getInvoiceDisplayNumber, getInvoiceFiscalNumber } from "@/lib/invoices/invoice-number";
 
 type DetailField = {
   label: string;
@@ -79,6 +80,7 @@ export function InvoiceWorkspaceDialog({
     client_id?: string | null;
     date_issued?: string | null;
     due_date?: string | null;
+    invoice_data?: Record<string, unknown> | null;
   } | null;
   workspaceMode?: "view" | "create" | "edit";
   editorConfig?: Omit<InvoiceEditorProps, "mode">;
@@ -261,6 +263,8 @@ export function InvoiceWorkspaceDialog({
   }
 
   if (!invoice) return null;
+  const fiscalNcf = getInvoiceFiscalNumber(invoice);
+  const displayNumber = getInvoiceDisplayNumber(invoice);
 
   const isViewMode = workspaceMode === "view";
   const visibleTabs = isViewMode
@@ -277,9 +281,9 @@ export function InvoiceWorkspaceDialog({
           ? "Nueva factura"
           : workspaceMode === "edit"
             ? "Editar factura"
-            : invoice.number || "Factura"
+            : displayNumber
       }
-      srTitle={`${workspaceMode === "create" ? "Nueva factura" : "Factura"} ${invoice.number || ""}`.trim()}
+      srTitle={`${workspaceMode === "create" ? "Nueva factura" : "Factura"} ${displayNumber}`.trim()}
       status={
         isViewMode ? (
           <div className="flex flex-wrap items-center gap-1.5">
@@ -317,7 +321,7 @@ export function InvoiceWorkspaceDialog({
         {isViewMode ? (
           <div className="grid min-w-0 gap-5 lg:grid-cols-[minmax(0,1fr)_360px]">
             <InvoiceDocumentPreview
-              invoice={invoice}
+              invoice={{ ...invoice, number: displayNumber, internalNumber: fiscalNcf ? invoice.number : null }}
               issuerFields={issuerFields}
               clientFields={clientFields}
               items={items}

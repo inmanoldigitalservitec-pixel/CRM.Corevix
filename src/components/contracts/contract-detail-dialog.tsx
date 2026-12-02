@@ -34,6 +34,7 @@ import {
   type ContractDocumentRow,
 } from "@/lib/contracts/contract-documents";
 import { formatCurrencyAmount, normalizeCurrency } from "@/lib/currency";
+import { getInvoiceDisplayNumber } from "@/lib/invoices/invoice-number";
 import { toast } from "sonner";
 
 export type ContractDetailRow = {
@@ -65,6 +66,7 @@ export type ContractDetailRow = {
 
 type LookupItem = { id: string; label: string };
 type StaffItem = { id: string; label: string };
+type InvoiceItem = { id: string; number: string; invoice_data?: Record<string, unknown> | null };
 
 type ContractActivity = {
   id: string;
@@ -81,6 +83,7 @@ type Props = {
   clients: LookupItem[];
   projects: LookupItem[];
   profiles: StaffItem[];
+  invoices: InvoiceItem[];
 };
 
 function formatDate(value: string | null | undefined) {
@@ -120,6 +123,7 @@ export function ContractDetailDialog({
   clients,
   projects,
   profiles,
+  invoices,
 }: Props) {
   const { profile } = useAuth();
   const { can } = usePermissions();
@@ -134,6 +138,7 @@ export function ContractDetailDialog({
   const clientName = clients.find((item) => item.id === contract?.client_id)?.label || "—";
   const projectName = projects.find((item) => item.id === contract?.project_id)?.label || "—";
   const assignedName = profiles.find((item) => item.id === contract?.assigned_to)?.label || "—";
+  const linkedInvoice = invoices.find((invoice) => invoice.id === contract?.invoice_id);
 
   const loadDetail = async () => {
     if (!contract?.id || !profile?.company_id) return;
@@ -296,7 +301,7 @@ export function ContractDetailDialog({
                 {
                   key: "invoice",
                   label: "Factura",
-                  value: contract.invoice_id ? "Vinculada" : "Sin vincular",
+                  value: linkedInvoice ? getInvoiceDisplayNumber(linkedInvoice) : contract.invoice_id ? "Vinculada" : "Sin vincular",
                 },
               ]}
             />

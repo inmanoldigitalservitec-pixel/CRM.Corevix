@@ -45,6 +45,7 @@ import {
 import { toast } from "sonner";
 import { filterIssuedInvoiceReportRows } from "@/lib/reports/invoice-report";
 import { getInvoiceState } from "@/lib/invoices/invoice-state";
+import { getInvoiceDisplayNumber } from "@/lib/invoices/invoice-number";
 
 const REPORTS = [
   {
@@ -125,6 +126,7 @@ type ReportInvoiceRow = {
   id: string;
   number?: string | null;
   client_id?: string | null;
+  invoice_data?: Record<string, unknown> | null;
 };
 
 function money(value: number | string | null | undefined, currency: CurrencyCode = "USD") {
@@ -355,7 +357,7 @@ export function SalesReportCenter() {
         .select("id,company_name,contact_person,email,phone,status,created_at")
         .eq("company_id", cid)
         .limit(2000),
-      db.from("invoices").select("id,number,client_id").eq("company_id", cid).limit(2000),
+      db.from("invoices").select("id,number,client_id,invoice_data").eq("company_id", cid).limit(2000),
       db.from(config.table).select("*").eq("company_id", cid).limit(2000),
     ]);
 
@@ -403,12 +405,19 @@ export function SalesReportCenter() {
           : null;
       return {
         ...row,
+        number:
+          config.id === "invoices"
+            ? getInvoiceDisplayNumber({
+                number: row.number,
+                invoice_data: invoice?.invoice_data || row.invoice_data,
+              })
+            : row.number,
         document_status: invoiceState?.documentStatus || row.status,
         finance_status: invoiceState
           ? invoiceState.collectionStatus || invoiceState.documentStatus
           : row.finance_status,
         client_name: client?.company_name || "—",
-        invoice_number: invoice?.number || row.number || "—",
+        invoice_number: invoice ? getInvoiceDisplayNumber(invoice) : row.number || "—",
         date:
           row.date_issued ||
           row.created_at ||

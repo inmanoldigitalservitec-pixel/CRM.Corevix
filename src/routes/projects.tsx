@@ -2653,7 +2653,7 @@ function ProjectTaskMobileCard({
 }
 
 function getProjectNumber(project: Project) {
-  const match = project.name.match(/INV-\d+/i);
+  const match = project.name.match(/FACT-\d+/i);
   if (match) return match[0].toUpperCase();
   return project.id.slice(0, 8);
 }

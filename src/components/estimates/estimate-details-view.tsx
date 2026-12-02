@@ -131,6 +131,10 @@ export function EstimateDetailsView({
   const issuerFields: Field[] = [
     { label: "Nombre", value: value(snapshot, "issuerName") },
     { label: "ID fiscal", value: value(snapshot, "issuerTaxId") },
+    {
+      label: "Registro mercantil",
+      value: value(snapshot, "issuerCommercialRegistrationNumber"),
+    },
     { label: "Correo", value: value(snapshot, "issuerEmail") },
     { label: "Teléfono", value: value(snapshot, "issuerPhone") },
     {

@@ -8,6 +8,7 @@ import { PaymentFormDialog } from "@/components/payments/payment-form-dialog";
 import { PaymentWorkspaceDialog } from "@/components/payments/payment-workspace-dialog";
 import { deletePaymentReceiptsForPayment } from "@/lib/payments/payment-receipts";
 import { loadInvoicePaymentBalance } from "@/lib/payments/invoice-payment-balance";
+import { getInvoiceDisplayNumber } from "@/lib/invoices/invoice-number";
 import {
   loadPaymentNetBalance,
   type PaymentMovementSummary,
@@ -177,7 +178,7 @@ function PaymentsPage() {
         const balance = await loadInvoicePaymentBalance(invoice, profile.company_id);
         if (!cancelled) {
           setInvoiceDefaults({
-            reference: invoice.number ? `Pago ${invoice.number}` : "",
+            reference: invoice.number ? `Pago ${getInvoiceDisplayNumber(invoice)}` : "",
             invoice_id: String(invoice.id),
             client_id: invoice.client_id ? String(invoice.client_id) : "none",
             amount: String(balance.outstandingBalance || Number(invoice.total || 0) || 0),

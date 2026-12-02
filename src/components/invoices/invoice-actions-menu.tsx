@@ -6,6 +6,7 @@ import {
   FileText,
   MoreHorizontal,
   Pencil,
+  Printer,
   Receipt,
   Trash2,
   UserRound,
@@ -32,6 +33,7 @@ export function InvoiceActionsMenu({
   canDeleteDraft,
   onView,
   onOpenPublic,
+  onExportPdf,
   onCopyPublic,
   onEdit,
   onMarkPaid,
@@ -53,6 +55,7 @@ export function InvoiceActionsMenu({
   canDeleteDraft: boolean;
   onView: () => void;
   onOpenPublic: () => void;
+  onExportPdf: () => void;
   onCopyPublic: () => void;
   onEdit: () => void;
   onMarkPaid: () => void;
@@ -80,6 +83,10 @@ export function InvoiceActionsMenu({
             <CrmDetailLineButton type="button" className="h-8 gap-1.5 px-2 text-xs" onClick={onOpenPublic}>
               <ExternalLink className="h-4 w-4" />
               Ver factura pública
+            </CrmDetailLineButton>
+            <CrmDetailLineButton type="button" className="h-8 gap-1.5 px-2 text-xs" onClick={onExportPdf}>
+              <Printer className="h-4 w-4" />
+              Exportar PDF
             </CrmDetailLineButton>
             <CrmDetailLineButton type="button" className="h-8 gap-1.5 px-2 text-xs" onClick={onCopyPublic}>
               <Copy className="h-4 w-4" />

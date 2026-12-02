@@ -95,6 +95,7 @@ function PublicEstimatePage() {
             ),
             website: snapshot.issuerWebsite,
             logoUrl: snapshot.issuerLogoUrl,
+            commercialRegistrationNumber: snapshot.issuerCommercialRegistrationNumber,
           },
           client: {
             name: snapshot.recipientName || client.company_name || client.contact_person,

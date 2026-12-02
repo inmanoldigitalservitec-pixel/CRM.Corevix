@@ -284,6 +284,13 @@ function buildInvoicePartyFields(invoice: InvoiceRow, client: any, company: any)
     issuerFields: [
       { label: "Nombre", value: value("issuerName") || company?.company_name || null },
       { label: "ID fiscal", value: value("issuerTaxId") || company?.tax_id || null },
+      {
+        label: "Registro mercantil",
+        value:
+          value("issuerCommercialRegistrationNumber") ||
+          company?.commercial_registration_number ||
+          null,
+      },
       { label: "Correo", value: value("issuerEmail") || company?.email || null },
       { label: "Teléfono", value: value("issuerPhone") || company?.phone || null },
       { label: "Dirección", value: value("issuerAddress") || companyAddress || null },
@@ -1298,7 +1305,7 @@ export function GlobalDetailHost() {
               .order("created_at", { ascending: true }),
             db
               .from("companies")
-              .select("company_name,tax_id,email,phone,address,city,country,website,logo_url")
+              .select("company_name,tax_id,commercial_registration_number,email,phone,address,city,country,website,logo_url")
               .eq("id", cid)
               .maybeSingle(),
             db.rpc("get_invoice_financial_balance", { p_invoice_id: selection.id }),

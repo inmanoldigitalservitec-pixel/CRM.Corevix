@@ -28,6 +28,7 @@ import {
   normalizeCurrencyInput,
 } from "@/lib/currency";
 import { loadInvoicePaymentBalance } from "@/lib/payments/invoice-payment-balance";
+import { getInvoiceDisplayNumber } from "@/lib/invoices/invoice-number";
 import { DRAFT_INVOICE_PAYMENT_MESSAGE } from "@/lib/payments/invoice-payment-policy";
 import { PAYMENT_RECEIPT_ACCEPT, uploadPaymentReceipt } from "@/lib/payments/payment-receipts";
 
@@ -411,7 +412,7 @@ export function PaymentFormDialog({
                 <div className="flex min-h-12 items-center border-b border-slate-200 py-2 text-sm font-normal text-slate-950 sm:rounded-xl sm:border sm:px-3">
                   {selectedInvoice ? (
                     <span>
-                      {selectedInvoice.number} ·{" "}
+                      {getInvoiceDisplayNumber(selectedInvoice)} ·{" "}
                       {formatCurrencyAmount(
                         selectedInvoice.total || 0,
                         getInvoiceCurrency(selectedInvoice),

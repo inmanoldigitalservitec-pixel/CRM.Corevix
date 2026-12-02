@@ -1,5 +1,6 @@
 import { isClient360FinancialInvoiceStatus } from "../client360-invoice-financials.ts";
 import { isPaidInvoiceStatus } from "./status.ts";
+import { getInvoiceDisplayNumber } from "../invoices/invoice-number.ts";
 
 export type EventSourceType =
   | "calendar_event"
@@ -63,6 +64,7 @@ export type TaskCalendarSourceRow = {
 export type InvoiceCalendarSourceRow = {
   id: string;
   number?: string | null;
+  invoice_data?: Record<string, unknown> | null;
   due_date?: string | null;
   status?: string | null;
   total?: number | string | null;
@@ -370,20 +372,23 @@ export function buildCalendarItems(input: BuildCalendarItemsInput): CalendarItem
           !isPaidInvoiceStatus(invoice.status) &&
           (invoice.total == null || Number(invoice.total) > 0),
       )
-      .map((invoice) => ({
-        id: `invoice-${invoice.id}`,
-        relatedId: invoice.id,
-        source: "invoice" as const,
-        title: `Factura vence: ${invoice.number || invoice.id}`,
-        start: invoice.due_date as string,
-        allDay: true,
-        status: invoice.status,
-        amount: invoice.total == null ? null : Number(invoice.total),
-        amountCurrency: invoice.currency || invoice.base_currency || null,
-        href: detailHref("invoice", invoice.id),
-        context: invoice.number ? `Factura ${invoice.number}` : "Factura pendiente",
-        tone: "orange" as const,
-      })),
+      .map((invoice) => {
+        const displayNumber = getInvoiceDisplayNumber(invoice);
+        return {
+          id: `invoice-${invoice.id}`,
+          relatedId: invoice.id,
+          source: "invoice" as const,
+          title: `Factura vence: ${displayNumber === "Factura" ? invoice.id : displayNumber}`,
+          start: invoice.due_date as string,
+          allDay: true,
+          status: invoice.status,
+          amount: invoice.total == null ? null : Number(invoice.total),
+          amountCurrency: invoice.currency || invoice.base_currency || null,
+          href: detailHref("invoice", invoice.id),
+          context: invoice.number ? `Factura ${displayNumber}` : "Factura pendiente",
+          tone: "orange" as const,
+        };
+      }),
     ...(input.proposals || [])
       .filter((proposal) => Boolean(proposal.valid_until))
       .map((proposal) => ({

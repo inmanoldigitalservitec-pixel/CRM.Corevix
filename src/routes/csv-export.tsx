@@ -11,6 +11,7 @@ import { PageHeader } from "@/components/crm/page-header";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
 import { downloadCsv } from "@/lib/download";
+import { getInvoiceDisplayNumber } from "@/lib/invoices/invoice-number";
 
 export const Route = createFileRoute("/csv-export")({
   component: CsvExportPage,
@@ -90,7 +91,7 @@ const INITIAL_MODULES: ExportModule[] = [
     description: "Exporta facturas con numero, total y estado de cobro.",
     table: "invoices",
     filename: "corevix-facturas.csv",
-    select: "id,number,status,total,due_date,created_at",
+    select: "id,number,invoice_data,status,total,due_date,created_at",
     columns: [
       { key: "id", label: "ID" },
       { key: "number", label: "Numero" },
@@ -168,7 +169,13 @@ function CsvExportPage() {
         .eq("company_id", profile.company_id)
         .order("created_at", { ascending: false });
       if (error) throw error;
-      downloadCsv(module.filename, data || [], module.columns);
+      const exportRows = module.key === "invoices"
+        ? (data || []).map((invoice: any) => ({
+            ...invoice,
+            number: getInvoiceDisplayNumber(invoice),
+          }))
+        : data || [];
+      downloadCsv(module.filename, exportRows, module.columns);
       toast.success(`${module.title} exportado en CSV.`);
     } catch (error: any) {
       toast.error(error?.message || `No se pudo exportar ${module.title.toLowerCase()}.`);

@@ -2,6 +2,7 @@ import { Printer } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { formatCurrencyAmount } from "@/lib/currency";
 import { getInvoiceState } from "@/lib/invoices/invoice-state";
+import { getInvoiceDisplayNumber, getInvoiceFiscalNumber } from "@/lib/invoices/invoice-number";
 
 type InvoiceItem = {
   id?: string;
@@ -25,9 +26,13 @@ type InvoiceData = {
   issuerPhone?: string;
   issuerAddress?: string;
   issuerWebsite?: string;
+  issuerLogoUrl?: string;
+  issuerCommercialRegistrationNumber?: string;
   relatedProposalNumber?: string;
   relatedProposalTitle?: string;
   productName?: string;
+  fiscalNcf?: string;
+  fiscalReceiptType?: "none" | "B01";
 };
 
 type Invoice = {
@@ -85,6 +90,7 @@ export function PublicInvoiceView({
           ? "Vencida · pago parcial"
           : getStatusInfo(state.collectionStatus).label;
   const isDraft = state.documentStatus === "Draft";
+  const publicNote = clean(invoice.notes);
 
   const clientName = clean(data.clientCompany) || clean(data.clientName) || "Cliente";
   const clientLines = [
@@ -97,10 +103,14 @@ export function PublicInvoiceView({
 
   const issuerName = clean(data.issuerName) || "Corevix";
   const issuerLines = [
+    issuerName,
     clean(data.issuerAddress) || "Santo Domingo, Republica Dominicana",
-    clean(data.issuerEmail) || "hello@corevix.com",
+    clean(data.issuerEmail),
     clean(data.issuerPhone),
     clean(data.issuerTaxId) ? `RNC / ID: ${clean(data.issuerTaxId)}` : "",
+    clean(data.issuerCommercialRegistrationNumber)
+      ? `Registro mercantil: ${clean(data.issuerCommercialRegistrationNumber)}`
+      : "",
   ].filter(Boolean);
 
   const fallbackItem = clean(data.productName) || clean(data.relatedProposalTitle) || "Servicio";
@@ -147,13 +157,12 @@ export function PublicInvoiceView({
         <header className="grid min-w-0 grid-cols-1 gap-6 sm:grid-cols-[minmax(0,1fr)_auto] sm:gap-8">
           <div>
             <div className="flex items-center gap-3">
-              <img src="/imagotipo_corevix.svg" alt="Corevix" className="h-14 w-14" />
               <div>
                 <div className="break-words text-2xl font-semibold leading-none tracking-normal text-[#1d62f9]">
                   {issuerName}
                 </div>
                 <div className="mt-1 text-[12px] font-semibold uppercase tracking-[0.18em] text-slate-500">
-                  Facturacion comercial
+                  Facturación comercial
                 </div>
               </div>
             </div>
@@ -168,7 +177,7 @@ export function PublicInvoiceView({
 
           <div className="min-w-0 text-left sm:text-right">
             <h1 className="text-3xl font-bold uppercase leading-none tracking-normal text-[#1d62f9] sm:text-[34px]">
-              Invoice
+              Factura
             </h1>
             <div className="mt-2 text-sm font-semibold text-slate-700">
               {formatDate(invoice.date_issued)}
@@ -184,7 +193,7 @@ export function PublicInvoiceView({
         </header>
 
         <section className="mt-8 grid min-w-0 grid-cols-1 gap-3 border-y border-slate-200 py-4 text-[12px] sm:mt-10 sm:grid-cols-4 sm:gap-6">
-          <InvoiceMeta label="Factura" value={invoice.number || "Sin numero"} />
+          <InvoiceMeta label={getInvoiceFiscalNumber(invoice) ? "NCF" : "Factura"} value={getInvoiceDisplayNumber(invoice)} />
           <InvoiceMeta label="Documento" value={documentLabel} />
           <InvoiceMeta label="Cobro" value={collectionLabel} />
           <InvoiceMeta label="Vencimiento" value={formatDate(invoice.due_date)} />
@@ -192,9 +201,9 @@ export function PublicInvoiceView({
 
         <section className="mt-8">
           <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto_auto_auto] gap-2 bg-[#1d62f9] px-2 py-3 text-[10px] font-semibold text-white sm:grid-cols-[minmax(0,1fr)_1.1in_0.75in_1.25in] sm:px-5 sm:text-[12px]">
-            <div className="min-w-0">Items Description</div>
-            <div className="text-right">Unit Price</div>
-            <div className="text-center">Qnt</div>
+            <div className="min-w-0">Descripción</div>
+            <div className="text-right">Precio unitario</div>
+            <div className="text-center">Cant.</div>
             <div className="text-right">Total</div>
           </div>
 
@@ -230,20 +239,19 @@ export function PublicInvoiceView({
         </section>
 
         <section className="mt-8 grid min-w-0 grid-cols-1 gap-6 sm:grid-cols-[minmax(0,1fr)_2.45in] sm:gap-10">
-          <div className="text-[11px] leading-5 text-slate-600">
-            <div className="mb-2 font-bold text-slate-950">Note</div>
-            <p className="m-0">
-              {clean(invoice.notes) ||
-                (isDraft
-                  ? "Borrador interno. Este documento todavía no ha sido emitido."
-                  : "Gracias por confiar en Corevix. Esta factura resume los servicios aprobados y el balance pendiente.")}
-            </p>
-          </div>
+          {publicNote ? (
+            <div className="text-[11px] leading-5 text-slate-600">
+              <div className="mb-2 font-bold text-slate-950">Nota</div>
+              <p className="m-0 whitespace-pre-wrap">{publicNote}</p>
+            </div>
+          ) : (
+            <div aria-hidden="true" className="hidden sm:block" />
+          )}
 
           <div className="text-[12px]">
-            <SummaryLine label="SUBTOTAL" value={formatMoney(subtotal, currency)} accent />
-            <SummaryLine label="Tax" value={formatMoney(tax, currency)} />
-            <SummaryLine label="DISCOUNT" value={formatMoney(discount, currency)} />
+            <SummaryLine label="Subtotal" value={formatMoney(subtotal, currency)} accent />
+            <SummaryLine label="Impuestos" value={formatMoney(tax, currency)} />
+            <SummaryLine label="Descuento" value={formatMoney(discount, currency)} />
             <div className="mt-4 flex items-center justify-between bg-[#1d62f9] px-5 py-4 text-white">
               <span className="text-[15px] font-bold uppercase">
                 {isDraft ? "Total del borrador" : "Total factura"}
@@ -262,39 +270,14 @@ export function PublicInvoiceView({
         </section>
 
         <div className="mt-auto">
-          <div className="mb-7 text-[15px] font-bold text-[#1d62f9]">
-            Thank you for your Business
+          <div className="flex flex-col gap-4 border-t border-slate-200 pt-5 sm:flex-row sm:items-end sm:justify-between">
+            <div className="text-[15px] font-bold text-[#1d62f9]">Gracias por su confianza</div>
+            <img
+              src={clean(data.issuerLogoUrl) || "/imagotipo_corevix.svg"}
+              alt={`Logo de ${issuerName}`}
+              className="max-h-14 max-w-40 self-start object-contain sm:self-end"
+            />
           </div>
-
-          <footer className="grid min-w-0 grid-cols-1 gap-5 border-t border-[#1d62f9] pt-5 text-[10px] leading-4 text-slate-600 sm:grid-cols-3 sm:gap-8 sm:text-[9.5px]">
-            <div>
-              <div className="mb-2 text-[12px] font-bold text-[#1d62f9]">Questions?</div>
-              <div>Email: {clean(data.issuerEmail) || "hello@corevix.com"}</div>
-              <div>Invoice: {invoice.number || "—"}</div>
-            </div>
-            {isDraft ? (
-              <div className="sm:col-span-2">
-                <div className="mb-2 text-[12px] font-bold text-amber-700">Borrador</div>
-                <div>Documento no emitido. No se aceptan pagos para esta factura.</div>
-              </div>
-            ) : (
-              <>
-                <div>
-                  <div className="mb-2 text-[12px] font-bold text-[#1d62f9]">Estado de cobro</div>
-                  <div>{collectionLabel}</div>
-                </div>
-                <div>
-                  <div className="mb-2 text-[12px] font-bold text-[#1d62f9]">
-                    Terms & Conditions
-                  </div>
-                  <div className="line-clamp-3">
-                    Los pagos se aplican al balance de esta factura. Cualquier ajuste debe
-                    confirmarse con Corevix.
-                  </div>
-                </div>
-              </>
-            )}
-          </footer>
         </div>
       </article>
     </main>

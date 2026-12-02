@@ -45,6 +45,7 @@ import { cn } from "@/lib/utils";
 import { logActivityEvent } from "@/lib/activity-log";
 import { derivePaymentDisplayStatus } from "@/lib/payments/payment-net-balance";
 import { getInvoiceState } from "@/lib/invoices/invoice-state";
+import { getInvoiceDisplayNumber } from "@/lib/invoices/invoice-number";
 import { groupEstimatesByClient } from "@/lib/client360-estimates";
 import { estimateStatusActions } from "@/lib/estimates/status";
 import { EstimateCreatorDialog } from "@/components/estimates/estimate-creator-dialog";
@@ -2606,7 +2607,7 @@ function ClientsPage() {
               id: "invoice-" + row.id,
               date: dateKey(row.date_issued || row.due_date || row.updated_at),
               type: "invoice" as const,
-              reference: row.number || "Factura",
+              reference: row.number ? getInvoiceDisplayNumber(row) : "Factura",
               description: invoiceStatementDescription(row.status),
               debit: value,
               credit: 0,
@@ -2894,7 +2895,7 @@ function ClientsPage() {
     }
     setSelectedClientId(client.id);
     setPaymentInitialValues({
-      reference: invoice?.number ? `Pago ${invoice.number}` : `Pago ${client.company_name}`,
+      reference: invoice?.number ? `Pago ${getInvoiceDisplayNumber(invoice)}` : `Pago ${client.company_name}`,
       invoice_id: invoice?.id || null,
       client_id: client.id,
       amount: invoice?.total ? String(invoice.total) : "0",
@@ -3590,7 +3591,10 @@ function ClientsPage() {
         ];
 
     return {
-      number: `INV-${Date.now().toString().slice(-6)}`,
+      number: `FACT-${Date.now().toString().slice(-6)}`,
+      fiscalReceiptType: "none",
+      fiscalSequence: 380,
+      fiscalNcf: null,
       status: "Draft",
       client_id: client?.id || null,
       proposal_id: null,
@@ -3701,7 +3705,7 @@ function ClientsPage() {
     }
 
     const record = {
-      number: cleanInvoiceText(draft.number) || `INV-${Date.now().toString().slice(-6)}`,
+      number: cleanInvoiceText(draft.number) || `FACT-${Date.now().toString().slice(-6)}`,
       client_id: draft.client_id || invoiceDialogClient?.id || null,
       proposal_id: draft.proposal_id || null,
       estimate_id: draft.estimate_id || null,
@@ -3715,6 +3719,9 @@ function ClientsPage() {
       payment_link: null,
       ...(nextStatus === "Sent" ? { sent_at: new Date().toISOString() } : {}),
       invoice_data: {
+        fiscalReceiptType: draft.fiscalReceiptType || "none",
+        fiscalSequence: draft.fiscalSequence || 380,
+        fiscalNcf: draft.fiscalNcf || null,
         currency: cleanInvoiceText(draft.currency) || "USD",
         clientName: cleanInvoiceText(draft.clientName),
         clientCompany: cleanInvoiceText(draft.clientCompany),
@@ -5937,7 +5944,7 @@ function ClientsPage() {
                                   <div className="flex items-start justify-between gap-3">
                                     <div>
                                       <p className="text-sm font-normal text-slate-950">
-                                        Factura {invoice.number}
+                                        Factura {getInvoiceDisplayNumber(invoice)}
                                       </p>
                                       <p className="text-xs font-normal text-slate-500">
                                         Vence {formatDate(invoice.due_date)}
@@ -6171,7 +6178,7 @@ function ClientsPage() {
                                       `Pago ${formatDate(payment.payment_date)}`}
                                   </p>
                                   <p className="mt-1 text-xs font-normal text-slate-500">
-                                    {invoice ? `Factura ${invoice.number} · ` : ""}
+                                    {invoice ? `Factura ${getInvoiceDisplayNumber(invoice)} · ` : ""}
                                     {paymentLabel(payment.method)} ·{" "}
                                     {formatDate(payment.payment_date)}
                                   </p>
@@ -6491,7 +6498,7 @@ function ClientsPage() {
                                     {creditNote.credit_note_number
                                       ? `Nota #${creditNote.credit_note_number} · `
                                       : ""}
-                                    {invoice ? `Factura ${invoice.number} · ` : ""}
+                                    {invoice ? `Factura ${getInvoiceDisplayNumber(invoice)} · ` : ""}
                                     {formatDate(creditNote.date_issued)}
                                   </p>
                                   {creditNote.notes ? (
@@ -7622,7 +7629,7 @@ function ClientsPage() {
                   <SelectItem value="none">Sin factura</SelectItem>
                   {(creditNoteDialogClient?.invoices || []).map((invoice) => (
                     <SelectItem key={invoice.id} value={invoice.id}>
-                      {invoice.number} · {money(invoice.total, rowCurrency(invoice))}
+                      {getInvoiceDisplayNumber(invoice)} · {money(invoice.total, rowCurrency(invoice))}
                     </SelectItem>
                   ))}
                 </SelectContent>

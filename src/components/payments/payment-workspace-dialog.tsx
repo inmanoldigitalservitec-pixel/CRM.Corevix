@@ -22,6 +22,7 @@ import { loadInvoicePaymentBalance } from "@/lib/payments/invoice-payment-balanc
 import { loadPaymentNetBalance, type PaymentNetBalance } from "@/lib/payments/payment-net-balance";
 import { mergeAddressParts } from "@/components/invoices/invoice-utils";
 import { getInvoiceState } from "@/lib/invoices/invoice-state";
+import { getInvoiceDisplayNumber } from "@/lib/invoices/invoice-number";
 
 type PaymentWorkspaceTab = "receipt" | "details" | "movements" | "receipts";
 
@@ -324,7 +325,7 @@ export function PaymentWorkspaceDialog({
             <span>
               {formatCurrencyAmount(financial.netAmount, payment.currency || "USD")} netos
             </span>
-            {invoice?.number ? <span>{invoice.number}</span> : null}
+            {invoice?.number ? <span>{getInvoiceDisplayNumber(invoice)}</span> : null}
           </>
         ) : null
       }
@@ -404,7 +405,7 @@ export function PaymentWorkspaceDialog({
                 <DetailField label="Fecha" value={formatDate(payment.payment_date)} />
                 <DetailField label="Método" value={payment.method} />
                 <DetailField label="Referencia" value={payment.reference} />
-                <DetailField label="Factura" value={invoice?.number} />
+                <DetailField label="Factura" value={invoice ? getInvoiceDisplayNumber(invoice) : null} />
                 <DetailField label="Cobro de factura" value={invoiceFinancialStatus} />
                 <DetailField
                   label="Saldo factura"

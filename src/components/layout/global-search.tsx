@@ -35,6 +35,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { cn } from "@/lib/utils";
 import { formatCurrencyAmount } from "@/lib/currency";
 import { getInvoiceState } from "@/lib/invoices/invoice-state";
+import { getInvoiceDisplayNumber } from "@/lib/invoices/invoice-number";
 import { getStatusDisplayLabel } from "@/components/ui/status-badge";
 
 type SearchGroup =
@@ -575,7 +576,7 @@ export function GlobalSearch({ launcherOnly = false }: GlobalSearchProps) {
             .from("invoices")
             .select("id,number,status,total,currency,invoice_data,due_date,updated_at")
             .eq("company_id", companyId)
-            .or(buildOr(["number", "status", "notes"], normalizedQuery))
+            .or(buildOr(["number", "invoice_data->>fiscalNcf", "status", "notes"], normalizedQuery))
             .order("updated_at", { ascending: false })
             .limit(limit),
         ),
@@ -777,7 +778,7 @@ export function GlobalSearch({ launcherOnly = false }: GlobalSearchProps) {
         ...invoices.map((invoice: any) => ({
           id: invoice.id,
           group: "invoices" as const,
-          title: invoice.number ? `Factura ${invoice.number}` : "Factura",
+          title: `Factura ${getInvoiceDisplayNumber(invoice)}`,
           subtitle: joinParts([
             invoiceStatusLabel(invoice),
             formatMoney(invoice.total, invoice.currency || invoice.invoice_data?.currency),
@@ -787,6 +788,8 @@ export function GlobalSearch({ launcherOnly = false }: GlobalSearchProps) {
           href: `/invoices?invoiceId=${encodeURIComponent(invoice.id)}`,
           searchText: joinParts([
             invoice.number,
+            getInvoiceDisplayNumber(invoice),
+            invoice.invoice_data?.fiscalNcf,
             invoice.status,
             invoiceStatusLabel(invoice),
             invoice.total,

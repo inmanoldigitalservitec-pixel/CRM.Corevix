@@ -219,6 +219,7 @@ function CalendarPage() {
       { data: calendarEvents },
       { data: tasks },
       { data: invoices },
+      { data: invoiceFiscalData },
       { data: proposals },
       { data: projects },
       { data: estimates },
@@ -248,6 +249,11 @@ function CalendarPage() {
         .eq("company_id", cid)
         .not("due_date", "is", null)
         .order("due_date", { ascending: true }),
+      db
+        .from("invoices")
+        .select("id,invoice_data")
+        .eq("company_id", cid)
+        .not("due_date", "is", null),
       db
         .from("proposals")
         .select("id,number,title,valid_until,status")
@@ -291,9 +297,13 @@ function CalendarPage() {
         .order("payment_date", { ascending: true }),
     ]);
 
+    const invoiceDataById = new Map(
+      (invoiceFiscalData || []).map((invoice: any) => [invoice.id, invoice.invoice_data]),
+    );
     const financialInvoices = (invoices || []).map((invoice: any) => ({
       id: invoice.invoice_id,
       number: invoice.number,
+      invoice_data: invoiceDataById.get(invoice.invoice_id) || null,
       due_date: invoice.due_date,
       status: invoice.finance_status || invoice.status,
       total: invoice.balance_due,

@@ -157,6 +157,23 @@ const DEFAULT_TAX_FORM: TaxFormState = {
   description: "",
 };
 
+const COMPANY_LOGO_BUCKET = "company-logos";
+const COMPANY_LOGO_MAX_SIZE = 5 * 1024 * 1024;
+const COMPANY_LOGO_MIME_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
+
+function getCompanyLogoStoragePath(url: string, companyId: string) {
+  try {
+    const pathname = decodeURIComponent(new URL(url).pathname);
+    const marker = `/storage/v1/object/public/${COMPANY_LOGO_BUCKET}/`;
+    const markerIndex = pathname.indexOf(marker);
+    if (markerIndex < 0) return null;
+    const path = pathname.slice(markerIndex + marker.length);
+    return path.startsWith(`${companyId}/`) ? path : null;
+  } catch {
+    return null;
+  }
+}
+
 async function getEdgeFunctionErrorMessage(error: unknown, data: unknown, fallback: string) {
   let message = String(
     (data as any)?.error || (data as any)?.message || (error as any)?.message || fallback,
@@ -248,9 +265,13 @@ function SettingsPage() {
     city: "",
     country: "",
     tax_id: "",
+    commercial_registration_number: "",
     logo_url: "",
   });
   const [companyLoading, setCompanyLoading] = useState(false);
+  const [companySaving, setCompanySaving] = useState(false);
+  const [companyLogoFile, setCompanyLogoFile] = useState<File | null>(null);
+  const [companyLogoPreview, setCompanyLogoPreview] = useState("");
   const [profileForm, setProfileForm] = useState({ full_name: "" });
   const [profileSaving, setProfileSaving] = useState(false);
   const [currencyLoading, setCurrencyLoading] = useState(false);
@@ -261,6 +282,16 @@ function SettingsPage() {
   const [taxSaving, setTaxSaving] = useState(false);
   const [taxFormOpen, setTaxFormOpen] = useState(false);
   const [taxForm, setTaxForm] = useState<TaxFormState>(DEFAULT_TAX_FORM);
+
+  useEffect(() => {
+    if (!companyLogoFile) {
+      setCompanyLogoPreview("");
+      return;
+    }
+    const previewUrl = URL.createObjectURL(companyLogoFile);
+    setCompanyLogoPreview(previewUrl);
+    return () => URL.revokeObjectURL(previewUrl);
+  }, [companyLogoFile]);
 
   useEffect(() => {
     setProfileForm({
@@ -1164,7 +1195,9 @@ function SettingsPage() {
       setCompanyLoading(true);
       const { data, error } = await db
         .from("companies")
-        .select("company_name,tax_id,email,phone,address,city,country,website,logo_url")
+        .select(
+          "company_name,tax_id,commercial_registration_number,email,phone,address,city,country,website,logo_url",
+        )
         .eq("id", companyId)
         .maybeSingle();
       if (cancelled) return;
@@ -1181,6 +1214,7 @@ function SettingsPage() {
           city: "",
           country: "",
           tax_id: "",
+          commercial_registration_number: "",
           logo_url: "",
         });
         setCompanyLoading(false);
@@ -1195,6 +1229,7 @@ function SettingsPage() {
         city: data?.city || "",
         country: data?.country || "",
         tax_id: data?.tax_id || "",
+        commercial_registration_number: data?.commercial_registration_number || "",
         logo_url: data?.logo_url || "",
       });
       setCompanyLoading(false);
@@ -1256,22 +1291,83 @@ function SettingsPage() {
       toast.error("No tienes permiso para editar la empresa");
       return;
     }
-    const { error } = await db
-      .from("companies")
-      .update({
-        company_name: companyForm.company_name.trim(),
-        tax_id: companyForm.tax_id.trim() || null,
-        email: companyForm.email.trim() || null,
-        phone: companyForm.phone.trim() || null,
-        address: companyForm.address.trim() || null,
-        city: companyForm.city.trim() || null,
-        country: companyForm.country.trim() || null,
-        website: companyForm.website.trim() || null,
-        logo_url: companyForm.logo_url.trim() || null,
-      })
-      .eq("id", companyId);
-    if (error) toast.error(error.message || "No se pudo guardar");
-    else toast.success("Empresa actualizada");
+    setCompanySaving(true);
+    let uploadedLogoPath: string | null = null;
+    const previousLogoUrl = companyForm.logo_url;
+    try {
+      let logoUrl = previousLogoUrl.trim() || null;
+      if (companyLogoFile) {
+        const extensionByMimeType: Record<string, string> = {
+          "image/png": "png",
+          "image/jpeg": "jpg",
+          "image/webp": "webp",
+        };
+        const extension = extensionByMimeType[companyLogoFile.type];
+        if (!extension || companyLogoFile.size > COMPANY_LOGO_MAX_SIZE) {
+          throw new Error("El logo debe ser PNG, JPG o WebP y pesar como máximo 5 MB.");
+        }
+
+        uploadedLogoPath = `${companyId}/${crypto.randomUUID()}.${extension}`;
+        const { error: uploadError } = await supabase.storage
+          .from(COMPANY_LOGO_BUCKET)
+          .upload(uploadedLogoPath, companyLogoFile, {
+            cacheControl: "3600",
+            contentType: companyLogoFile.type,
+            upsert: false,
+          });
+        if (uploadError) throw uploadError;
+
+        const { data } = supabase.storage.from(COMPANY_LOGO_BUCKET).getPublicUrl(uploadedLogoPath);
+        logoUrl = data.publicUrl;
+      }
+
+      const { error } = await db
+        .from("companies")
+        .update({
+          company_name: companyForm.company_name.trim(),
+          tax_id: companyForm.tax_id.trim() || null,
+          commercial_registration_number: companyForm.commercial_registration_number.trim() || null,
+          email: companyForm.email.trim() || null,
+          phone: companyForm.phone.trim() || null,
+          address: companyForm.address.trim() || null,
+          city: companyForm.city.trim() || null,
+          country: companyForm.country.trim() || null,
+          website: companyForm.website.trim() || null,
+          logo_url: logoUrl,
+        })
+        .eq("id", companyId);
+      if (error) throw error;
+
+      if (logoUrl !== previousLogoUrl) {
+        setCompanyForm((current) => ({ ...current, logo_url: logoUrl || "" }));
+        setCompanyLogoFile(null);
+        const previousLogoPath = getCompanyLogoStoragePath(previousLogoUrl, companyId);
+        if (previousLogoPath) {
+          await supabase.storage.from(COMPANY_LOGO_BUCKET).remove([previousLogoPath]);
+        }
+      }
+      toast.success("Empresa actualizada");
+    } catch (error) {
+      if (uploadedLogoPath) {
+        await supabase.storage.from(COMPANY_LOGO_BUCKET).remove([uploadedLogoPath]);
+      }
+      toast.error(error instanceof Error ? error.message : "No se pudo guardar la empresa.");
+    } finally {
+      setCompanySaving(false);
+    }
+  };
+
+  const handleCompanyLogoFile = (file: File | null) => {
+    if (!file) return;
+    if (!COMPANY_LOGO_MIME_TYPES.has(file.type)) {
+      toast.error("Selecciona un logo en formato PNG, JPG o WebP.");
+      return;
+    }
+    if (file.size > COMPANY_LOGO_MAX_SIZE) {
+      toast.error("El logo no puede pesar más de 5 MB.");
+      return;
+    }
+    setCompanyLogoFile(file);
   };
 
   const saveUserProfile = async () => {
@@ -1476,17 +1572,53 @@ function SettingsPage() {
               </div>
 
               <div>
-                <Label>Logo</Label>
+                <Label>Registro mercantil</Label>
                 <Input
-                  value={companyForm.logo_url}
-                  onChange={(e) => setCompanyForm((p) => ({ ...p, logo_url: e.target.value }))}
-                  placeholder="URL o ruta del logo"
+                  value={companyForm.commercial_registration_number}
+                  onChange={(e) =>
+                    setCompanyForm((p) => ({
+                      ...p,
+                      commercial_registration_number: e.target.value,
+                    }))
+                  }
+                  placeholder="Número de registro mercantil"
                   disabled={companyLoading}
                 />
               </div>
+
+              <div>
+                <Label>Logo</Label>
+                <div className="mt-2 flex flex-wrap items-center gap-4">
+                  {(companyLogoPreview || companyForm.logo_url) && (
+                    <div className="flex h-20 w-32 items-center justify-center overflow-hidden rounded-md border border-slate-200 bg-white p-2">
+                      <img
+                        src={companyLogoPreview || companyForm.logo_url}
+                        alt="Vista previa del logo de la empresa"
+                        className="max-h-full max-w-full object-contain"
+                      />
+                    </div>
+                  )}
+                  <div className="min-w-56 flex-1 space-y-2">
+                    <Input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      disabled={companyLoading || companySaving}
+                      onChange={(event) => handleCompanyLogoFile(event.target.files?.[0] || null)}
+                      className="max-w-md"
+                    />
+                    <p className="text-sm text-slate-500">
+                      PNG, JPG o WebP. Máximo 5 MB. El nuevo logo se guardará al guardar los
+                      cambios.
+                    </p>
+                    {companyLogoFile && (
+                      <p className="text-sm text-slate-600">Seleccionado: {companyLogoFile.name}</p>
+                    )}
+                  </div>
+                </div>
+              </div>
               {can("settings.manage") && (
-                <Button onClick={saveCompany} disabled={companyLoading}>
-                  Guardar cambios
+                <Button onClick={saveCompany} disabled={companyLoading || companySaving}>
+                  {companySaving ? "Guardando…" : "Guardar cambios"}
                 </Button>
               )}
             </CardContent>

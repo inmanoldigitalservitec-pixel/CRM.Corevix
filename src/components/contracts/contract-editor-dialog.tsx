@@ -28,6 +28,7 @@ import { useCompanyCurrencySettings } from "@/hooks/use-company-currency";
 import { usePermissions } from "@/hooks/use-permissions";
 import { supabase } from "@/integrations/supabase/client";
 import { uploadContractDocument } from "@/lib/contracts/contract-documents";
+import { getInvoiceDisplayNumber } from "@/lib/invoices/invoice-number";
 import {
   convertToBaseCurrency,
   formatCurrencyAmount,
@@ -70,7 +71,7 @@ export type ContractEditorRow = {
 type Client = { id: string; company_name: string };
 type Project = { id: string; name: string; client_id: string | null };
 type Staff = { id: string; full_name: string | null; email: string | null };
-type Invoice = { id: string; number: string; total: number | null; currency: string | null; status: string; client_id: string | null };
+type Invoice = { id: string; number: string; invoice_data?: Record<string, unknown> | null; total: number | null; currency: string | null; status: string; client_id: string | null };
 
 type ContractForm = ReturnType<typeof emptyForm>;
 
@@ -588,7 +589,7 @@ export function ContractEditorDialog({
                 <SelectItem value={NONE}>Sin factura vinculada</SelectItem>
                 {invoices.map((invoice) => (
                   <SelectItem key={invoice.id} value={invoice.id}>
-                    {invoice.number} · {formatCurrencyAmount(invoice.total || 0, normalizeCurrency(invoice.currency || currencySettings.baseCurrency))} · {({ Draft: "Borrador", Sent: "Enviada", Paid: "Pagada", Overdue: "Vencida", Cancelled: "Cancelada" } as Record<string, string>)[invoice.status] || invoice.status}
+                    {getInvoiceDisplayNumber(invoice)} · {formatCurrencyAmount(invoice.total || 0, normalizeCurrency(invoice.currency || currencySettings.baseCurrency))} · {({ Draft: "Borrador", Sent: "Enviada", Paid: "Pagada", Overdue: "Vencida", Cancelled: "Cancelada" } as Record<string, string>)[invoice.status] || invoice.status}
                   </SelectItem>
                 ))}
               </SelectContent>

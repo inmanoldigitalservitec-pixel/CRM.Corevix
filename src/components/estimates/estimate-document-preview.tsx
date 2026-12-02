@@ -8,6 +8,7 @@ type Party = {
   phone?: string | null;
   address?: string | null;
   taxId?: string | null;
+  commercialRegistrationNumber?: string | null;
   website?: string | null;
   logoUrl?: string | null;
 };
@@ -64,6 +65,9 @@ function PartyBlock({ title, party }: { title: string; party?: Party }) {
     clean(party?.phone),
     clean(party?.website),
     clean(party?.taxId) ? `RNC / ID: ${clean(party?.taxId)}` : "",
+    clean(party?.commercialRegistrationNumber)
+      ? `Registro mercantil: ${clean(party?.commercialRegistrationNumber)}`
+      : "",
   ].filter(Boolean);
 
   return (
